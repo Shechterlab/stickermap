@@ -16,7 +16,7 @@ so the CPU cost scales with the number of entities, not the number of jobs.
 
 ## What has and has not been tested
 
-- Tested: `pytest tests` (9 tests) and `demo/run_demo.sh`, which run every
+- Tested: `pytest tests` and `demo/run_demo.sh`, which run every
   stage end to end through the real Slurm array script using
   `tools/mock_af3.py` in place of AF3. Mock scores are pseudo-random.
 - Not tested: a real AF3 run. Input and output field names follow the AF3
@@ -104,6 +104,42 @@ TSV with columns `a  b  source  weight`. Weights from several sources combine
 as 1 - product(1 - w). With `stage0.mode: prior` the top pairs are run together
 with `random_n` randomly chosen other pairs; the `selection` column records
 which is which, so a later classifier can be evaluated on the unbiased set.
+
+## Benchmark: calibrating thresholds
+
+Put known positives and decoys in a TSV (format in `stickermap/benchmark.py`,
+example in `demo/benchmark.tsv`), using entities from your entities file:
+
+```
+label     stage  group     units                                        note
+positive  2      smn_smd3  SMN1:81-161:unmod;SNRPD3:88-126:mod          SDMA tail
+decoy     2      smn_smd3  SMN1:81-161:unmod;SNRPD3:88-126:unmod        unmodified
+decoy     2      smn_smd3  SMN1:81-161:unmod;SNRPD3_ADMA:88-126:mod     ADMA tail
+```
+
+`stage` says which stage's threshold a row calibrates (1 = screen constructs,
+2 = tile/domain constructs; stage 3 inherits from stage 2). Rows sharing a
+`group` form a matched set. To test a different PTM on the same protein,
+define a second entity with the same `uniprot` and other `ptms`; entities
+with identical sequences share one MSA.
+
+```bash
+$S bench-prepare --file benchmark.tsv && $S submit --step bench --run
+$S bench-score            # report only
+$S bench-score --apply    # also write work/calibration.json
+```
+
+Outputs in `work/benchmark/`: `scores.tsv`, `summary.tsv` (per stage and
+metric: AUROC, average precision, matched win rate, and the most permissive
+threshold reaching `benchmark.target_precision`) and `curves.tsv`
+(precision, recall and false-positive rate at every cutoff).
+
+With `--apply`, later `score` runs use the calibrated threshold for each
+stage whose configured metric matches, and print "calibrated" next to it.
+Delete `work/calibration.json` to go back to `config.yaml`. A threshold is
+only written when the stage has at least `benchmark.min_per_class` positives
+and decoys. Precision depends on the decoy-to-positive ratio in your file, so
+keep that ratio close to what you expect in the screen.
 
 ## Known limits of this skeleton
 

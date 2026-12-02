@@ -36,6 +36,7 @@ class Assembler:
         self._cache: dict[str, dict] = {}
 
     def _msa_block(self, name: str, kind: str) -> dict:
+        name = self.ents[name].get("msa_source", name)
         if name not in self._cache:
             job = msa.msa_job(name)
             path = self.msa_out / job / f"{job}_data.json"
@@ -89,13 +90,17 @@ def is_done(out_dir: Path, job: str) -> bool:
     return (out_dir / job / f"{job}_summary_confidences.json").exists()
 
 
-def write_inputs(cfg: dict, entities: dict, stage: int, combos: list[dict]) -> dict:
+def stage_dirname(stage) -> str:
+    return stage if isinstance(stage, str) else f"stage{stage}"
+
+
+def write_inputs(cfg: dict, entities: dict, stage, combos: list[dict]) -> dict:
     """Write input JSONs for unfinished jobs, grouped by token bucket into chunks.
 
     Each chunk directory is one Slurm array task, so JAX compiles once per task.
     """
     asm = Assembler(cfg, entities)
-    stage_dir = workdir(cfg, f"stage{stage}")
+    stage_dir = workdir(cfg, stage_dirname(stage))
     out_dir, in_dir = stage_dir / "outputs", stage_dir / "inputs"
     out_dir.mkdir(exist_ok=True)
     shutil.rmtree(in_dir, ignore_errors=True)
@@ -137,15 +142,17 @@ def write_msa_inputs(cfg: dict, entities: dict) -> dict:
     out_dir.mkdir(exist_ok=True)
     shutil.rmtree(in_dir, ignore_errors=True)
     in_dir.mkdir()
-    tasks, done, by_seq = [], 0, {}
+    tasks, done, shared = [], 0, 0
     for name, ent in entities.items():
         if not ent.get("msa") or ent["kind"] == "dna":
+            continue
+        if ent.get("msa_source", name) != name:
+            shared += 1
             continue
         job = msa.msa_job(name)
         if (out_dir / job / f"{job}_data.json").exists():
             done += 1
             continue
-        by_seq.setdefault((ent["kind"], ent["sequence"]), []).append(name)
         chunk = in_dir / job
         chunk.mkdir()
         (chunk / f"{job}.json").write_text(json.dumps({
@@ -153,5 +160,4 @@ def write_msa_inputs(cfg: dict, entities: dict) -> dict:
             "sequences": [{ent["kind"]: {"id": "A", "sequence": ent["sequence"]}}]}))
         tasks.append(str(chunk))
     (msa_dir / "tasks.txt").write_text("".join(t + "\n" for t in tasks))
-    dup = [v for v in by_seq.values() if len(v) > 1]
-    return {"written": len(tasks), "already_done": done, "identical_sequences": dup}
+    return {"written": len(tasks), "already_done": done, "sharing_another_msa": shared}

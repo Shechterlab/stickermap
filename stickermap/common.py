@@ -28,6 +28,7 @@ DEFAULTS = {
     "stage3": {"metric": "ipsae", "threshold": 0.3, "site_overlap": 0.5,
                "max_sets_per_hub": 20},
     "score": {"contact_prob": 0.5, "pae_cutoff": 10.0},
+    "benchmark": {"target_precision": 0.9, "min_per_class": 5},
     "slurm": {
         "env": "slurm/env.sh",
         "msa": {"partition": "cpu", "cpus": 8, "mem": "64G", "time": "12:00:00",
@@ -54,7 +55,25 @@ def load_config(path: str | Path) -> dict:
         if cfg.get(key):
             cfg[key] = str((root / cfg[key]).resolve())
     cfg["slurm"]["env"] = str((root / cfg["slurm"]["env"]).resolve())
+    apply_calibration(cfg)
     return cfg
+
+
+def apply_calibration(cfg: dict) -> None:
+    """Override stage thresholds with benchmark-calibrated ones, if present.
+
+    ``bench-score --apply`` writes <workdir>/calibration.json. A calibrated
+    threshold is used only when it was derived for the metric the stage is
+    configured to use. Delete the file to return to config.yaml values.
+    """
+    path = Path(cfg["workdir"]) / "calibration.json"
+    cfg["calibrated"] = {}
+    if not path.exists():
+        return
+    for stage, entry in json.loads(path.read_text()).items():
+        if stage in cfg and entry.get("metric") == cfg[stage]["metric"]:
+            cfg[stage]["threshold"] = entry["threshold"]
+            cfg["calibrated"][stage] = entry["threshold"]
 
 
 def workdir(cfg: dict, *parts: str) -> Path:

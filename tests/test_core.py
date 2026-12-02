@@ -10,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from stickermap import combos, msa, ptm, score, sites  # noqa: E402
+from stickermap import benchmark, combos, msa, ptm, score, sites  # noqa: E402
+from stickermap.common import DEFAULTS, _merge  # noqa: E402
 from stickermap.common import Unit, parse_ranges, ranges_str  # noqa: E402
 
 
@@ -92,6 +93,39 @@ def test_sites_cluster_overlapping_footprints():
     assert untested == 0
 
 
+def test_benchmark_statistics():
+    pos, neg = np.array([0.9, 0.8, 0.4]), np.array([0.7, 0.3, 0.2, 0.1])
+    assert benchmark.auroc(pos, neg) == pytest.approx(11 / 12)
+    points = benchmark.pr_curve(pos, neg)
+    assert [p["cutoff"] for p in points][:3] == [0.9, 0.8, 0.7]
+    assert points[2]["precision"] == pytest.approx(2 / 3) and points[2]["recall"] == pytest.approx(2 / 3)
+    assert benchmark.pick_cutoff(points, 1.0)["cutoff"] == 0.8        # 2 TP, 0 FP
+    assert benchmark.pick_cutoff(points, 0.75)["cutoff"] == 0.4       # 3 TP, 1 FP
+    assert benchmark.average_precision(points) == pytest.approx(2 / 3 + (1 / 3) * 0.75)
+
+
+def test_benchmark_evaluate_and_calibration():
+    cfg = _merge(DEFAULTS, {"benchmark": {"target_precision": 1.0, "min_per_class": 3}})
+
+    def row(label, ipsae, pae, group=""):
+        return {"label": label, "stage": "2", "group": group, "iptm": 0.5, "iptm_mean": 0.5,
+                "ipsae": ipsae, "pae_min": pae}
+    rows = [row("positive", 0.8, 2.0, "g1"), row("decoy", 0.2, 15.0, "g1"),
+            row("positive", 0.6, 3.0, "g2"), row("decoy", 0.7, 9.0, "g2"),
+            row("positive", 0.9, 1.5), row("decoy", 0.1, 20.0)]
+    summary, curves, calib = benchmark.evaluate(cfg, rows)
+    by = {r["metric"]: r for r in summary}
+    assert by["ipsae"]["auroc"] == pytest.approx(8 / 9, abs=1e-3)
+    assert by["ipsae"]["matched_win_rate"] == 0.5 and by["ipsae"]["n_matched_groups"] == 2
+    assert by["ipsae"]["threshold"] == 0.8                 # stricter than the 0.7 decoy
+    assert by["pae_min"]["auroc"] == 1.0 and by["pae_min"]["threshold"] == 3.0   # lower is better
+    assert by["iptm"]["auroc"] == 0.5 and by["iptm"]["usable"] == "False"        # no separation
+    assert calib["stage2"]["metric"] == "ipsae" and calib["stage3"]["inherited_from"] == "stage2"
+    assert "stage1" not in calib
+    cfg["benchmark"]["min_per_class"] = 5                  # too few rows: nothing is calibrated
+    assert benchmark.evaluate(cfg, rows)[2] == {}
+
+
 def test_end_to_end_offline(tmp_path):
     """Stages 0-3 on custom sequences (no UniProt, no MSA) through the mock predictor."""
     rng = np.random.default_rng(0)
@@ -146,3 +180,25 @@ def test_end_to_end_offline(tmp_path):
     assert any(j.endswith("_r-probe") for j in s2) and any(j.endswith("_d-site") for j in s2)
     for f in ("sites.tsv", "valency.tsv", "scores.tsv"):
         assert (work / "stage3" / f).stat().st_size > 50
+
+    # benchmark: prepare, run, score; a hand-written calibration is then picked up
+    (tmp_path / "bench.tsv").write_text(
+        "# comment line\nlabel\tstage\tgroup\tunits\tnote\n"
+        "positive\t2\tg\tCLIENT:21-60:mod;READER:1-60:unmod\t\n"
+        "decoy\t2\tg\tCLIENT:21-60:unmod;READER:1-60:unmod\t\n"
+        "decoy\t2\t\tGR10:1-20:unmod;rna:probe\t\n")
+    assert "1 positives, 2 decoys" in run("bench-prepare", "--file=bench.tsv")
+    local("benchmark")
+    assert "scored 3 jobs" in run("bench-score", "--apply")
+    assert not (work / "calibration.json").exists()          # too few rows to calibrate
+    assert (work / "benchmark" / "summary.tsv").stat().st_size > 50
+    (work / "calibration.json").write_text(json.dumps(
+        {"stage2": {"metric": "ipsae", "threshold": 0.99}, "stage1": {"metric": "pae_min", "threshold": 1}}))
+    out = run("score", "--stage=2")
+    assert "threshold 0.99, calibrated" in out               # applied: metric matches
+    assert "threshold 0.0, config" in run("score", "--stage=1")   # ignored: metric differs
+    (tmp_path / "bad.tsv").write_text("label\tstage\tgroup\tunits\tnote\n"
+                                      "maybe\t2\t\tNOPE:1-5:unmod;READER:1-999:unmod\t\n")
+    bad = subprocess.run([sys.executable, "-m", "stickermap", "-c", "config.yaml", "bench-prepare",
+                          "--file=bad.tsv"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert bad.returncode != 0 and "label must be" in bad.stderr

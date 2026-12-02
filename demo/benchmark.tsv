@@ -1,0 +1,11 @@
+# Demo benchmark for the mock dry run. It shows the file format and the matched-decoy idea
+# (same peptide unmodified, or with the other dimethylarginine isomer). The PTM positions are
+# the arginines of the SmD3 RG repeat (UniProt region 110-119); confirm the modified sites and
+# every label from the literature before using a file like this for real calibration.
+label	stage	group	units	note
+positive	2	smn_smd3	SMN1:81-161:unmod;SNRPD3:88-126:mod	Tudor domain + SDMA tail
+decoy	2	smn_smd3	SMN1:81-161:unmod;SNRPD3:88-126:unmod	unmodified tail
+decoy	2	smn_smd3	SMN1:81-161:unmod;SNRPD3_ADMA:88-126:mod	ADMA tail
+decoy	2		SMN1:81-161:unmod;GR20:1-40:unmod	unrelated arginine-rich repeat
+positive	1		SMN1:1-294:unmod;SNRPD3:1-126:unmod	full-length pair
+decoy	1		SMN1:1-294:unmod;NPM1:1-294:unmod	placeholder decoy

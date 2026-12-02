@@ -7,7 +7,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from . import assemble, combos, entities, score, sites
+from . import assemble, benchmark, combos, entities, score, sites
 from .common import load_config, read_tsv, workdir, write_tsv
 
 
@@ -69,7 +69,7 @@ def cmd_assemble(cfg, args):
 
 def cmd_submit(cfg, args):
     step = "msa" if args.step == "msa" else "infer"
-    base = workdir(cfg, "msa" if step == "msa" else f"stage{args.step[1:]}")
+    base = workdir(cfg, {"msa": "msa", "bench": "benchmark"}.get(args.step) or f"stage{args.step[1:]}")
     tasks = [t for t in (base / "tasks.txt").read_text().splitlines() if t]
     if not tasks:
         print("Nothing to submit.")
@@ -87,6 +87,43 @@ def cmd_submit(cfg, args):
     print(shlex.join(cmd))
     if args.run:
         subprocess.run(cmd, check=True)
+
+
+def cmd_bench_prepare(cfg, args):
+    ents = entities.load(cfg)
+    rows = benchmark.read_benchmark(args.file, ents)
+    write_tsv(workdir(cfg, "benchmark") / "combos.tsv", rows, benchmark.BENCH_COLS)
+    n_pos = sum(r["label"] == "positive" for r in rows)
+    print(f"benchmark: {n_pos} positives, {len(rows) - n_pos} decoys")
+    print(json.dumps(assemble.write_inputs(cfg, ents, "benchmark", rows)))
+
+
+def cmd_bench_score(cfg, args):
+    base = workdir(cfg, "benchmark")
+    rows, missing = benchmark.score_rows(cfg, _need(base / "combos.tsv", "Run bench-prepare first."))
+    write_tsv(base / "scores.tsv", rows)
+    summary, curves, calibration = benchmark.evaluate(cfg, rows)
+    write_tsv(base / "summary.tsv", summary, benchmark.SUMMARY_COLS)
+    write_tsv(base / "curves.tsv", curves, benchmark.CURVE_COLS)
+    print(f"benchmark: scored {len(rows)} jobs, {missing} without output")
+    for r in summary:
+        print("  stage {stage} {metric:9s} n={n_positive}+/{n_decoy}-  AUROC={a}  AP={ap}  "
+              "threshold={t} (precision {p}, recall {rc})".format(
+                  a=r.get("auroc", "-"), ap=r.get("average_precision", "-"),
+                  t=r.get("threshold", "none"), p=r.get("precision", "-"),
+                  rc=r.get("recall", "-"), **r))
+    if not calibration:
+        print(f"No usable calibration: need >= {cfg['benchmark']['min_per_class']} positives and "
+              f"decoys per stage, and a cutoff reaching precision "
+              f"{cfg['benchmark']['target_precision']} for the stage's configured metric.")
+    elif args.apply:
+        path = Path(cfg["workdir"]) / "calibration.json"
+        path.write_text(json.dumps(calibration, indent=1))
+        print(f"Wrote {path}: " + ", ".join(f"{k} {v['metric']}>={v['threshold']}"
+              if v["metric"] != "pae_min" else f"{k} pae_min<={v['threshold']}"
+              for k, v in calibration.items()))
+    else:
+        print("Calibration available; rerun with --apply to use it for later scoring.")
 
 
 def cmd_score(cfg, args):
@@ -108,8 +145,9 @@ def cmd_score(cfg, args):
                    f"best_{metric}", "motif_footprint", "target_footprint"])
     write_tsv(_stage_file(cfg, stage, "scores.tsv"), out, cols)
     hits = sum(r["hit"] == "True" for r in out)
-    print(f"stage {stage}: scored {len(out)} jobs, {hits} hits "
-          f"({metric} threshold {cfg[f'stage{stage}']['threshold']}), {missing} without output")
+    source = "calibrated" if f"stage{stage}" in cfg["calibrated"] else "config"
+    print(f"stage {stage}: scored {len(out)} jobs, {hits} hits ({metric} threshold "
+          f"{cfg[f'stage{stage}']['threshold']}, {source}), {missing} without output")
 
 
 def main(argv=None):
@@ -127,11 +165,18 @@ def main(argv=None):
     p.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
     p.set_defaults(fn=cmd_assemble)
     p = sub.add_parser("submit", help="print (or run) the sbatch command for a step")
-    p.add_argument("--step", choices=("msa", "s1", "s2", "s3"), required=True)
+    p.add_argument("--step", choices=("msa", "s1", "s2", "s3", "bench"), required=True)
     p.add_argument("--run", action="store_true", help="execute sbatch instead of printing it")
     p.set_defaults(fn=cmd_submit)
     p = sub.add_parser("score", help="parse AF3 outputs for a stage")
     p.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
     p.set_defaults(fn=cmd_score)
+    p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
+    p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
+    p.set_defaults(fn=cmd_bench_prepare)
+    p = sub.add_parser("bench-score", help="benchmark: curves, AUROC and calibrated thresholds")
+    p.add_argument("--apply", action="store_true",
+                   help="write calibration.json so later scoring uses the calibrated thresholds")
+    p.set_defaults(fn=cmd_bench_score)
     args = ap.parse_args(argv)
     args.fn(load_config(args.config), args)

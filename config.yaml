@@ -28,6 +28,9 @@ stage1: {metric: iptm, threshold: 0.5, ptm_states: [unmod]}   # add "mod" to als
 stage2: {metric: ipsae, threshold: 0.3, tile_len: 40, tile_step: 20, min_msa_coverage: 0.5}
 stage3: {metric: ipsae, threshold: 0.3, site_overlap: 0.5, max_sets_per_hub: 20}
 score:  {contact_prob: 0.5, pae_cutoff: 10.0}
+benchmark:
+  target_precision: 0.9               # threshold = most permissive cutoff reaching this
+  min_per_class: 5                    # positives and decoys needed before a threshold is usable
 
 slurm:
   env: slurm/env.sh                   # defines af3_run for your cluster

@@ -140,6 +140,9 @@ def resolve(cfg: dict) -> dict:
             if name in out:
                 raise ValueError(f"Duplicate entity name '{name}'.")
             out[name] = resolve_na(name, r, kind)
+    first: dict[tuple, str] = {}
+    for name, ent in out.items():  # identical sequences (PTM variants) share one MSA
+        ent["msa_source"] = first.setdefault((ent["kind"], ent["sequence"]), name)
     for name in out:
         if not NAME_RE.match(name):
             raise ValueError(f"Entity name '{name}' must contain only letters, digits and '_'.")

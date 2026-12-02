@@ -1,0 +1,181 @@
+"""Benchmark: calibrate score thresholds on known positives and decoys.
+
+Benchmark file (TSV; lines starting with '#' are ignored):
+
+    label     stage  group  units                                    note
+    positive  2      g1     SMN1:81-161:unmod;SNRPD3:88-126:mod      ...
+    decoy     2      g1     SMN1:81-161:unmod;SNRPD3:88-126:unmod    ...
+
+label  positive | decoy
+stage  1 or 2: which stage's threshold this row calibrates. Use the construct
+       style of that stage (screen constructs for 1, tile/domain for 2).
+group  optional; rows sharing a group are a matched set (one positive and
+       its decoys), used for the matched win rate.
+units  two units in stickermap notation, separated by ';'. Entities must be
+       defined in the entities file.
+"""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+import numpy as np
+
+from .common import Unit
+from .score import Prediction
+
+METRICS = ("iptm", "iptm_mean", "ipsae", "pae_min")
+BENCH_COLS = ["job", "units", "label", "stage", "group", "note"]
+
+
+def read_benchmark(path: str, entities: dict) -> list[dict]:
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader((ln for ln in fh if not ln.startswith("#")), delimiter="\t"))
+    out, problems = {}, []
+    for n, row in enumerate(rows, 2):
+        label = (row.get("label") or "").strip().lower()
+        if label not in ("positive", "decoy"):
+            problems.append(f"row {n}: label must be 'positive' or 'decoy'")
+            continue
+        try:
+            units = [Unit.parse(u.strip()) for u in row["units"].split(";")]
+        except (ValueError, IndexError):
+            problems.append(f"row {n}: cannot parse units '{row.get('units')}'")
+            continue
+        if len(units) != 2:
+            problems.append(f"row {n}: exactly two units are required")
+        for u in units:
+            ent = entities.get(u.entity)
+            if ent is None:
+                problems.append(f"row {n}: unknown entity '{u.entity}'")
+            elif u.kind != ent["kind"]:
+                problems.append(f"row {n}: '{u.entity}' is a {ent['kind']}, not a {u.kind}")
+            elif u.kind == "protein":
+                if not 1 <= u.start <= u.end <= len(ent["sequence"]):
+                    problems.append(f"row {n}: range of '{u}' is outside the sequence")
+                elif u.state == "mod" and not any(u.start <= s["pos"] <= u.end
+                                                  for s in ent["ptms"]):
+                    problems.append(f"row {n}: '{u}' is 'mod' but has no PTM site in range")
+        job = "bm_" + "_".join(u.slug for u in units)
+        prev = out.get(job)
+        if prev and prev["label"] != label:
+            problems.append(f"row {n}: same job labelled both positive and decoy ({job})")
+        out[job] = {"job": job, "units": ";".join(map(str, units)), "label": label,
+                    "stage": str(int(row.get("stage") or 2)), "group": row.get("group") or "",
+                    "note": row.get("note") or ""}
+    if problems:
+        raise SystemExit("Benchmark file problems:\n  " + "\n  ".join(problems))
+    return list(out.values())
+
+
+def score_rows(cfg: dict, combos: list[dict]) -> tuple[list[dict], int]:
+    out_dir = Path(cfg["workdir"]) / "benchmark" / "outputs"
+    rows, missing = [], 0
+    for combo in combos:
+        units = [Unit.parse(u) for u in combo["units"].split(";")]
+        try:
+            pred = Prediction(out_dir, combo["job"], units, cfg)
+        except FileNotFoundError:
+            missing += 1
+            continue
+        rows.append({**combo, **pred.pair(0, 1)})
+    return rows, missing
+
+
+# ---- statistics (higher score = more positive; pae_min is negated by callers) ----
+
+def auroc(pos: np.ndarray, neg: np.ndarray) -> float:
+    """Probability that a random positive outscores a random decoy (ties count half)."""
+    diff = pos[:, None] - neg[None, :]
+    return float(((diff > 0).sum() + 0.5 * (diff == 0).sum()) / diff.size)
+
+
+def pr_curve(pos: np.ndarray, neg: np.ndarray) -> list[dict]:
+    """One point per distinct cutoff: call 'hit' when score >= cutoff."""
+    points = []
+    for cut in sorted(set(pos) | set(neg), reverse=True):
+        tp, fp = int((pos >= cut).sum()), int((neg >= cut).sum())
+        points.append({"cutoff": float(cut), "tp": tp, "fp": fp, "precision": tp / (tp + fp),
+                       "recall": tp / len(pos), "fpr": fp / len(neg)})
+    return points
+
+
+def average_precision(points: list[dict]) -> float:
+    ap, prev = 0.0, 0.0
+    for p in points:
+        ap += (p["recall"] - prev) * p["precision"]
+        prev = p["recall"]
+    return ap
+
+
+def pick_cutoff(points: list[dict], target_precision: float) -> dict | None:
+    """Most permissive cutoff that still meets the target precision."""
+    ok = [p for p in points if p["precision"] >= target_precision and p["tp"] > 0]
+    return max(ok, key=lambda p: (p["recall"], -p["fp"])) if ok else None
+
+
+def matched_win_rate(rows: list[dict], metric: str, sign: float) -> tuple[float | None, int]:
+    """Share of matched groups whose positive outscores every decoy in the group."""
+    groups: dict[str, dict[str, list[float]]] = {}
+    for r in rows:
+        if r["group"]:
+            groups.setdefault(r["group"], {"positive": [], "decoy": []})[r["label"]].append(
+                sign * float(r[metric]))
+    usable = [g for g in groups.values() if g["positive"] and g["decoy"]]
+    if not usable:
+        return None, 0
+    wins = sum(min(g["positive"]) > max(g["decoy"]) for g in usable)
+    return wins / len(usable), len(usable)
+
+
+def evaluate(cfg: dict, rows: list[dict]) -> tuple[list[dict], list[dict], dict]:
+    """Returns (summary rows, curve rows, calibration for the configured metrics)."""
+    bm = cfg["benchmark"]
+    summary, curves, calibration = [], [], {}
+    for stage in sorted({r["stage"] for r in rows}):
+        sub = [r for r in rows if r["stage"] == stage]
+        for metric in METRICS:
+            sign = -1.0 if metric == "pae_min" else 1.0
+            vals = {lab: np.array([sign * float(r[metric]) for r in sub
+                                   if r["label"] == lab and r[metric] != ""])
+                    for lab in ("positive", "decoy")}
+            pos, neg = vals["positive"], vals["decoy"]
+            row = {"stage": stage, "metric": metric, "n_positive": len(pos), "n_decoy": len(neg)}
+            if len(pos) and len(neg):
+                points = pr_curve(pos, neg)
+                best = pick_cutoff(points, bm["target_precision"])
+                win, n_groups = matched_win_rate(sub, metric, sign)
+                row.update(auroc=round(auroc(pos, neg), 3),
+                           average_precision=round(average_precision(points), 3),
+                           matched_win_rate="" if win is None else round(win, 3),
+                           n_matched_groups=n_groups)
+                if best:
+                    row.update(threshold=round(sign * best["cutoff"], 3),
+                               precision=round(best["precision"], 3),
+                               recall=round(best["recall"], 3), fpr=round(best["fpr"], 3))
+                for p in points:
+                    curves.append({"stage": stage, "metric": metric,
+                                   "threshold": round(sign * p["cutoff"], 3),
+                                   "precision": round(p["precision"], 3),
+                                   "recall": round(p["recall"], 3), "fpr": round(p["fpr"], 3),
+                                   "tp": p["tp"], "fp": p["fp"]})
+                enough = min(len(pos), len(neg)) >= bm["min_per_class"]
+                row["usable"] = str(bool(best) and enough)
+                if best and enough and metric == cfg[f"stage{stage}"]["metric"]:
+                    calibration[f"stage{stage}"] = {
+                        "metric": metric, "threshold": row["threshold"],
+                        "precision": row["precision"], "recall": row["recall"],
+                        "n_positive": len(pos), "n_decoy": len(neg),
+                        "target_precision": bm["target_precision"]}
+            summary.append(row)
+    # stage 3 scores the same tile/domain constructs as stage 2
+    s2 = calibration.get("stage2")
+    if s2 and cfg["stage3"]["metric"] == s2["metric"]:
+        calibration["stage3"] = dict(s2, inherited_from="stage2")
+    return summary, curves, calibration
+
+
+SUMMARY_COLS = ["stage", "metric", "n_positive", "n_decoy", "auroc", "average_precision",
+                "matched_win_rate", "n_matched_groups", "threshold", "precision", "recall",
+                "fpr", "usable"]
+CURVE_COLS = ["stage", "metric", "threshold", "precision", "recall", "fpr", "tp", "fp"]
