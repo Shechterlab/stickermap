@@ -1,0 +1,16 @@
+{
+  "proteins": {
+    "SMN1":   {"uniprot": "Q16637"},
+    "SNRPD3": {"uniprot": "P62318", "ptms_from_uniprot": ["dimethylarginine"]},
+    "FUS":    {"uniprot": "P35637", "ptms_from_uniprot": ["dimethylarginine", "methylarginine"]},
+    "TDRD3":  {"uniprot": "Q9H7E2"},
+    "NPM1":   {"uniprot": "P06748",
+               "domains": {"oligomerisation": {"range": [1, 120], "copies": 5},
+                           "c_terminal": [243, 294]},
+               "ptms_from_uniprot": ["^Phospho"]},
+    "GR20":   {"repeat": {"unit": "GR", "n": 20}, "idrs": "all"}
+  },
+  "rnas": {
+    "example_rna": {"sequence": "GGCUAGGUGUUAGGCUAGCC"}
+  }
+}

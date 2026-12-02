@@ -1,0 +1,9 @@
+# Dry-run configuration: small, one seed, mock predictor. Not for real screens.
+workdir: work
+entities: entities.json
+priors: priors.tsv
+af3:
+  seeds: [1]
+  jobs_per_task: 10
+slurm:
+  env: ../slurm/env_mock.sh

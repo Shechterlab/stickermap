@@ -1,0 +1,35 @@
+# stickermap configuration. Every value shown is the default; delete what you
+# do not change. Paths are relative to this file. JSON works too (-c config.json).
+workdir: work
+entities: examples/nucleolus.json     # YAML or JSON
+priors: null                          # optional TSV: a, b, source, weight (0-1)
+
+af3:
+  seeds: [1, 2, 3]                    # 5 diffusion samples are produced per seed
+  max_tokens: 3072                    # larger jobs are listed in skipped.tsv
+  jobs_per_task: 20                   # input JSONs per Slurm array task
+  buckets: [256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120]
+
+constructs:
+  domain_pad: 10                      # residues added either side of UniProt domains
+  min_idr_len: 20
+  tile_unannotated: true              # also tile stretches outside annotated domains
+
+stage0:
+  mode: all                           # all | prior
+  prior_top_n: 500                    # mode prior: best-supported pairs to run
+  random_n: 100                       # mode prior: unbiased random control pairs
+  rng_seed: 0
+  include_self: false                 # add homotypic pairs
+
+# Thresholds below are PLACEHOLDERS. Set them from your own positive/decoy
+# benchmark run through this same pipeline. metric: iptm | ipsae | pae_min
+stage1: {metric: iptm, threshold: 0.5, ptm_states: [unmod]}   # add "mod" to also run modified
+stage2: {metric: ipsae, threshold: 0.3, tile_len: 40, tile_step: 20, min_msa_coverage: 0.5}
+stage3: {metric: ipsae, threshold: 0.3, site_overlap: 0.5, max_sets_per_hub: 20}
+score:  {contact_prob: 0.5, pae_cutoff: 10.0}
+
+slurm:
+  env: slurm/env.sh                   # defines af3_run for your cluster
+  msa:   {partition: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50}
+  infer: {partition: gpu, gres: "gpu:1", cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20}

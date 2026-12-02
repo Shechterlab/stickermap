@@ -1,0 +1,157 @@
+"""Turn combos (lists of units) into AF3 input JSONs, bucketed for Slurm arrays."""
+from __future__ import annotations
+
+import itertools
+import json
+import shutil
+import string
+from pathlib import Path
+
+from . import msa, ptm
+from .common import NA_KINDS, Unit, read_json, workdir, write_tsv
+from .entities import unit_sequence
+
+
+def chain_ids(units: list[Unit]) -> list[list[str]]:
+    """Chain IDs per unit, in order: A, B, ... Z, AA, AB, ..."""
+    letters = string.ascii_uppercase
+    pool = itertools.chain(letters, ("".join(p) for p in itertools.product(letters, repeat=2)))
+    return [[next(pool) for _ in range(u.copies)] for u in units]
+
+
+def unit_tokens(unit: Unit, ent: dict) -> int:
+    n = len(unit_sequence(unit, ent))
+    if unit.kind in NA_KINDS:
+        n += sum(ptm.extra_tokens(m["ccd"]) for m in ent["modifications"])
+    elif unit.state == "mod":
+        n += sum(ptm.extra_tokens(s["ccd"]) for s in ent["ptms"]
+                 if unit.start <= s["pos"] <= unit.end)
+    return n * unit.copies
+
+
+class Assembler:
+    def __init__(self, cfg: dict, entities: dict):
+        self.cfg, self.ents = cfg, entities
+        self.msa_out = Path(cfg["workdir"]) / "msa" / "outputs"
+        self._cache: dict[str, dict] = {}
+
+    def _msa_block(self, name: str, kind: str) -> dict:
+        if name not in self._cache:
+            job = msa.msa_job(name)
+            path = self.msa_out / job / f"{job}_data.json"
+            if not path.exists():
+                raise FileNotFoundError(f"No MSA for {name}: expected {path}. Run the msa step.")
+            self._cache[name] = read_json(path)["sequences"][0][kind]
+        return self._cache[name]
+
+    def chain(self, unit: Unit, ids: list[str]) -> dict:
+        ent = self.ents[unit.entity]
+        block: dict = {"id": ids if len(ids) > 1 else ids[0], "sequence": unit_sequence(unit, ent)}
+        if unit.kind in NA_KINDS:
+            if ent["modifications"]:
+                block["modifications"] = [{"modificationType": m["ccd"], "basePosition": m["pos"]}
+                                          for m in ent["modifications"]]
+            if unit.kind == "rna":  # "" = MSA-free; DNA takes no MSA field
+                block["unpairedMsa"] = (self._msa_block(unit.entity, "rna")["unpairedMsa"]
+                                        if ent["msa"] else "")
+            return {unit.kind: block}
+
+        if unit.state == "mod":
+            mods = [{"ptmType": s["ccd"], "ptmPosition": s["pos"] - unit.offset}
+                    for s in ent["ptms"] if unit.start <= s["pos"] <= unit.end]
+            if mods:
+                block["modifications"] = mods
+        if not ent["msa"]:  # MSA-free and template-free (custom peptides, repeats)
+            block.update(unpairedMsa="", pairedMsa="", templates=[])
+            return {"protein": block}
+        data = self._msa_block(unit.entity, "protein")
+        if unit.start == 1 and unit.end == len(ent["sequence"]):
+            block.update(unpairedMsa=data["unpairedMsa"], pairedMsa=data["pairedMsa"],
+                         templates=data.get("templates") or [])
+        else:
+            cov = self.cfg["stage2"]["min_msa_coverage"]
+            block.update(
+                unpairedMsa=msa.slice_a3m(data["unpairedMsa"], unit.start, unit.end, cov),
+                pairedMsa=msa.slice_a3m(data["pairedMsa"], unit.start, unit.end, cov),
+                templates=msa.slice_templates(data.get("templates"), unit.start, unit.end))
+        return {"protein": block}
+
+    def job(self, name: str, units: list[Unit]) -> dict:
+        return {"name": name, "modelSeeds": list(self.cfg["af3"]["seeds"]),
+                "sequences": [self.chain(u, ids) for u, ids in zip(units, chain_ids(units))],
+                "dialect": "alphafold3", "version": 2}
+
+    def tokens(self, units: list[Unit]) -> int:
+        return sum(unit_tokens(u, self.ents[u.entity]) for u in units)
+
+
+def is_done(out_dir: Path, job: str) -> bool:
+    return (out_dir / job / f"{job}_summary_confidences.json").exists()
+
+
+def write_inputs(cfg: dict, entities: dict, stage: int, combos: list[dict]) -> dict:
+    """Write input JSONs for unfinished jobs, grouped by token bucket into chunks.
+
+    Each chunk directory is one Slurm array task, so JAX compiles once per task.
+    """
+    asm = Assembler(cfg, entities)
+    stage_dir = workdir(cfg, f"stage{stage}")
+    out_dir, in_dir = stage_dir / "outputs", stage_dir / "inputs"
+    out_dir.mkdir(exist_ok=True)
+    shutil.rmtree(in_dir, ignore_errors=True)
+    in_dir.mkdir()
+    buckets = sorted(cfg["af3"]["buckets"])
+    by_bucket: dict[int, list[tuple[str, list[Unit]]]] = {}
+    skipped, done = [], 0
+    for row in combos:
+        units = [Unit.parse(u) for u in row["units"].split(";")]
+        if is_done(out_dir, row["job"]):
+            done += 1
+            continue
+        n = asm.tokens(units)
+        if n > cfg["af3"]["max_tokens"]:
+            skipped.append({"job": row["job"], "tokens": n, "reason": "over af3.max_tokens"})
+            continue
+        bucket = next((b for b in buckets if b >= n), n)
+        by_bucket.setdefault(bucket, []).append((row["job"], units))
+    tasks, per = [], cfg["af3"]["jobs_per_task"]
+    for bucket in sorted(by_bucket):
+        jobs = by_bucket[bucket]
+        for i in range(0, len(jobs), per):
+            chunk = in_dir / f"b{bucket:04d}_c{i // per:03d}"
+            chunk.mkdir()
+            for name, units in jobs[i:i + per]:
+                (chunk / f"{name}.json").write_text(json.dumps(asm.job(name, units)))
+            tasks.append(str(chunk))
+    (stage_dir / "tasks.txt").write_text("".join(t + "\n" for t in tasks))
+    write_tsv(stage_dir / "skipped.tsv", skipped, ["job", "tokens", "reason"])
+    return {"written": sum(len(v) for v in by_bucket.values()), "tasks": len(tasks),
+            "already_done": done, "skipped": len(skipped),
+            "by_bucket": {b: len(v) for b, v in sorted(by_bucket.items())}}
+
+
+def write_msa_inputs(cfg: dict, entities: dict) -> dict:
+    """One data-pipeline job per unique parent protein (or RNA with msa: true)."""
+    msa_dir = workdir(cfg, "msa")
+    out_dir, in_dir = msa_dir / "outputs", msa_dir / "inputs"
+    out_dir.mkdir(exist_ok=True)
+    shutil.rmtree(in_dir, ignore_errors=True)
+    in_dir.mkdir()
+    tasks, done, by_seq = [], 0, {}
+    for name, ent in entities.items():
+        if not ent.get("msa") or ent["kind"] == "dna":
+            continue
+        job = msa.msa_job(name)
+        if (out_dir / job / f"{job}_data.json").exists():
+            done += 1
+            continue
+        by_seq.setdefault((ent["kind"], ent["sequence"]), []).append(name)
+        chunk = in_dir / job
+        chunk.mkdir()
+        (chunk / f"{job}.json").write_text(json.dumps({
+            "name": job, "modelSeeds": [1], "dialect": "alphafold3", "version": 2,
+            "sequences": [{ent["kind"]: {"id": "A", "sequence": ent["sequence"]}}]}))
+        tasks.append(str(chunk))
+    (msa_dir / "tasks.txt").write_text("".join(t + "\n" for t in tasks))
+    dup = [v for v in by_seq.values() if len(v) > 1]
+    return {"written": len(tasks), "already_done": done, "identical_sequences": dup}

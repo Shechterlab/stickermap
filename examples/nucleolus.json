@@ -1,0 +1,17 @@
+{
+  "_comment": "Example entity file for a nucleolar screen. Domain ranges for NPM1 are approximate; check them against your constructs. Replace the placeholder RNA with your own sequence.",
+  "proteins": {
+    "NPM1": {"uniprot": "P06748",
+             "domains": {"oligomerisation": {"range": [1, 120], "copies": 5},
+                         "c_terminal": [243, 294]},
+             "ptms_from_uniprot": ["^Phospho"]},
+    "NCL":  {"uniprot": "P19338"},
+    "FBL":  {"uniprot": "P22087", "ptms_from_uniprot": ["dimethylarginine"]},
+    "GR20": {"repeat": {"unit": "GR", "n": 20}, "idrs": "all"},
+    "PR20": {"repeat": {"unit": "PR", "n": 20}, "idrs": "all"},
+    "GA20": {"repeat": {"unit": "GA", "n": 20}, "idrs": "all"}
+  },
+  "rnas": {
+    "placeholder_rna": {"sequence": "GGCUAGGUGUUAGGCUAGCC"}
+  }
+}

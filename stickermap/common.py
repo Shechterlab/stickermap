@@ -1,0 +1,162 @@
+"""Shared helpers: config, TSV I/O, unit identifiers."""
+from __future__ import annotations
+
+import csv
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+DEFAULTS = {
+    "workdir": "work",
+    "entities": "entities.yaml",
+    "priors": None,
+    "af3": {
+        "seeds": [1, 2, 3],
+        "buckets": [256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120],
+        "max_tokens": 3072,
+        "jobs_per_task": 20,
+    },
+    "constructs": {"domain_pad": 10, "min_idr_len": 20, "tile_unannotated": True},
+    "stage0": {"mode": "all", "prior_top_n": 500, "random_n": 100, "rng_seed": 0,
+               "include_self": False},
+    "stage1": {"metric": "iptm", "threshold": 0.5, "ptm_states": ["unmod"]},
+    "stage2": {"tile_len": 40, "tile_step": 20, "metric": "ipsae", "threshold": 0.3,
+               "min_msa_coverage": 0.5},
+    "stage3": {"metric": "ipsae", "threshold": 0.3, "site_overlap": 0.5,
+               "max_sets_per_hub": 20},
+    "score": {"contact_prob": 0.5, "pae_cutoff": 10.0},
+    "slurm": {
+        "env": "slurm/env.sh",
+        "msa": {"partition": "cpu", "cpus": 8, "mem": "64G", "time": "12:00:00",
+                "max_parallel": 50},
+        "infer": {"partition": "gpu", "gres": "gpu:1", "cpus": 8, "mem": "64G",
+                  "time": "08:00:00", "max_parallel": 20},
+    },
+}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = _merge(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    return out
+
+
+def load_config(path: str | Path) -> dict:
+    path = Path(path).resolve()
+    cfg = _merge(DEFAULTS, yaml.safe_load(path.read_text()) or {})
+    root = path.parent
+    cfg["root"] = str(root)
+    for key in ("workdir", "entities", "priors"):
+        if cfg.get(key):
+            cfg[key] = str((root / cfg[key]).resolve())
+    cfg["slurm"]["env"] = str((root / cfg["slurm"]["env"]).resolve())
+    return cfg
+
+
+def workdir(cfg: dict, *parts: str) -> Path:
+    p = Path(cfg["workdir"]).joinpath(*parts)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def read_tsv(path: str | Path) -> list[dict]:
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def write_tsv(path: str | Path, rows: list[dict], columns: list[str] | None = None) -> None:
+    columns = columns or (list(rows[0]) if rows else [])
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, columns, delimiter="\t", extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def read_json(path: str | Path):
+    return json.loads(Path(path).read_text())
+
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+NA_KINDS = ("rna", "dna")
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One entity of a job: a protein range in a PTM state, or a whole RNA/DNA.
+
+    Text form: ``SMN1:84-147:unmod`` (protein), ``rna:NAME`` or ``dna:NAME``.
+    A ``*N`` suffix means N identical copies (homo-oligomer), e.g.
+    ``NPM1:1-120:unmod*5``. Protein residue numbers are 1-based and refer to
+    the parent sequence.
+    """
+
+    entity: str
+    start: int = 0
+    end: int = 0
+    state: str = "unmod"
+    kind: str = "protein"
+    copies: int = 1
+
+    @classmethod
+    def parse(cls, text: str) -> "Unit":
+        text, _, n = text.partition("*")
+        copies = int(n or 1)
+        parts = text.split(":")
+        if parts[0] in NA_KINDS:
+            return cls(parts[1], kind=parts[0], copies=copies)
+        start, end = parts[1].split("-")
+        return cls(parts[0], int(start), int(end), parts[2], copies=copies)
+
+    def __str__(self) -> str:
+        tail = f"*{self.copies}" if self.copies > 1 else ""
+        if self.kind in NA_KINDS:
+            return f"{self.kind}:{self.entity}{tail}"
+        return f"{self.entity}:{self.start}-{self.end}:{self.state}{tail}"
+
+    @property
+    def slug(self) -> str:
+        name = self.entity.lower().replace("_", "-")
+        tail = f"x{self.copies}" if self.copies > 1 else ""
+        if self.kind in NA_KINDS:
+            return f"{self.kind[0]}-{name}{tail}"
+        return f"{name}-{self.start}-{self.end}{'m' if self.state == 'mod' else ''}{tail}"
+
+    @property
+    def offset(self) -> int:
+        """Add to a 1-based chain position to get the parent residue number."""
+        return 0 if self.kind in NA_KINDS else self.start - 1
+
+
+def job_name(stage: int, units: list[Unit]) -> str:
+    """Lower-case, AF3-safe job name (AF3 sanitises names for output paths)."""
+    return f"s{stage}_" + "_".join(u.slug for u in units)
+
+
+def ranges_str(residues) -> str:
+    """Compact text for a residue set, e.g. ``84-90,95``."""
+    res = sorted(set(residues))
+    if not res:
+        return ""
+    out, lo, prev = [], res[0], res[0]
+    for r in res[1:]:
+        if r != prev + 1:
+            out.append(f"{lo}-{prev}" if lo != prev else str(lo))
+            lo = r
+        prev = r
+    out.append(f"{lo}-{prev}" if lo != prev else str(lo))
+    return ",".join(out)
+
+
+def parse_ranges(text: str) -> set[int]:
+    out: set[int] = set()
+    for part in filter(None, (text or "").split(",")):
+        lo, _, hi = part.partition("-")
+        out.update(range(int(lo), int(hi or lo) + 1))
+    return out

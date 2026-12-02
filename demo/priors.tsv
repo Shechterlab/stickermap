@@ -1,0 +1,5 @@
+a	b	source	weight
+SMN1	SNRPD3	example_ms	0.8
+FUS	TDRD3	example_bioid	0.5
+NPM1	GR20	example_pulldown	0.7
+FUS	example_rna	example_clip	0.6
