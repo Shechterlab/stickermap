@@ -12,17 +12,25 @@ from .common import NA_KINDS, Unit, read_json, workdir, write_tsv
 from .entities import unit_sequence
 
 
-def chain_ids(units: list[Unit]) -> list[list[str]]:
-    """Chain IDs per unit, in order: A, B, ... Z, AA, AB, ..."""
+def chain_ids(units: list[Unit], entities: dict | None = None) -> list[list[str]]:
+    """Chain IDs per unit, in order: A, B, ... Z, AA, AB, ...
+
+    A duplex DNA unit (entity with a ``complement``) gets one extra ID for its
+    second strand.
+    """
     letters = string.ascii_uppercase
     pool = itertools.chain(letters, ("".join(p) for p in itertools.product(letters, repeat=2)))
-    return [[next(pool) for _ in range(u.copies)] for u in units]
+    def strands(u):
+        return u.copies + (1 if u.kind == "dna" and entities and entities.get(u.entity, {}).get(
+            "complement") else 0)
+    return [[next(pool) for _ in range(strands(u))] for u in units]
 
 
 def unit_tokens(unit: Unit, ent: dict) -> int:
     n = len(unit_sequence(unit, ent))
     if unit.kind in NA_KINDS:
         n += sum(ptm.extra_tokens(m["ccd"]) for m in ent["modifications"])
+        n += len(ent.get("complement") or "")  # duplex DNA second strand
     elif unit.state == "mod":
         n += sum(ptm.extra_tokens(s["ccd"]) for s in ent["ptms"]
                  if unit.start <= s["pos"] <= unit.end)
@@ -45,17 +53,24 @@ class Assembler:
             self._cache[name] = read_json(path)["sequences"][0][kind]
         return self._cache[name]
 
-    def chain(self, unit: Unit, ids: list[str]) -> dict:
+    def chain(self, unit: Unit, ids: list[str]) -> list[dict]:
         ent = self.ents[unit.entity]
-        block: dict = {"id": ids if len(ids) > 1 else ids[0], "sequence": unit_sequence(unit, ent)}
         if unit.kind in NA_KINDS:
+            comp = ent.get("complement") or ""
+            strand_ids = ids[:-1] if comp else ids  # last id is the complement strand
+            block: dict = {"id": strand_ids if len(strand_ids) > 1 else strand_ids[0],
+                           "sequence": unit_sequence(unit, ent)}
             if ent["modifications"]:
                 block["modifications"] = [{"modificationType": m["ccd"], "basePosition": m["pos"]}
                                           for m in ent["modifications"]]
             if unit.kind == "rna":  # "" = MSA-free; DNA takes no MSA field
                 block["unpairedMsa"] = (self._msa_block(unit.entity, "rna")["unpairedMsa"]
                                         if ent["msa"] else "")
-            return {unit.kind: block}
+            out = [{unit.kind: block}]
+            if comp:  # duplex: a second, complementary DNA chain
+                out.append({"dna": {"id": ids[-1], "sequence": comp}})
+            return out
+        block = {"id": ids if len(ids) > 1 else ids[0], "sequence": unit_sequence(unit, ent)}
 
         if unit.state == "mod":
             mods = [{"ptmType": s["ccd"], "ptmPosition": s["pos"] - unit.offset}
@@ -64,22 +79,24 @@ class Assembler:
                 block["modifications"] = mods
         if not ent["msa"]:  # MSA-free and template-free (custom peptides, repeats)
             block.update(unpairedMsa="", pairedMsa="", templates=[])
-            return {"protein": block}
+            return [{"protein": block}]
         data = self._msa_block(unit.entity, "protein")
         if unit.start == 1 and unit.end == len(ent["sequence"]):
             block.update(unpairedMsa=data["unpairedMsa"], pairedMsa=data["pairedMsa"],
                          templates=data.get("templates") or [])
+            return [{"protein": block}]
         else:
             cov = self.cfg["stage2"]["min_msa_coverage"]
             block.update(
                 unpairedMsa=msa.slice_a3m(data["unpairedMsa"], unit.start, unit.end, cov),
                 pairedMsa=msa.slice_a3m(data["pairedMsa"], unit.start, unit.end, cov),
                 templates=msa.slice_templates(data.get("templates"), unit.start, unit.end))
-        return {"protein": block}
+        return [{"protein": block}]
 
     def job(self, name: str, units: list[Unit]) -> dict:
         return {"name": name, "modelSeeds": list(self.cfg["af3"]["seeds"]),
-                "sequences": [self.chain(u, ids) for u, ids in zip(units, chain_ids(units))],
+                "sequences": [c for u, ids in zip(units, chain_ids(units, self.ents))
+                              for c in self.chain(u, ids)],
                 "dialect": "alphafold3", "version": 2}
 
     def tokens(self, units: list[Unit]) -> int:

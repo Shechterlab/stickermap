@@ -159,14 +159,28 @@ The context also narrows the funnel:
 
 Priors can be built from the context too: `context-priors` writes protein-protein
 rows from shared condensates (weight = CD-CODE confidence / 5) and the partner
-table, plus protein x RNA/DNA rows. `context-nucleic-acids` writes RNA/DNA
-entities from each protein's own data -- distinct PDB contact windows and the
-top RNA Bind-n-Seq 5-mer (with a shuffled same-composition control) -- into a
-JSON you add under `include:`. An entity built from a protein's own data gets a
-strong prior (0.9) with that protein; a protein with RNA/DNA evidence gets a
-weak prior (0.1-0.3) with every nucleic acid of that kind, so RBPs rank above
-non-RBPs without favouring one RNA. A PDB window records a contact in one
-structure, not a sequence preference.
+table, plus protein x RNA/DNA rows. A protein-protein weight is multiplied by
+`--compartment-penalty` (default 0.5) when both proteins have eCLIP data and
+their RNA targets gather in disjoint compartments.
+
+`context-nucleic-acids` writes RNA/DNA entities from each protein's own data --
+distinct PDB contact windows and the top RNA Bind-n-Seq 5-mer (with a shuffled
+same-composition control) -- into a JSON you add under `include:`. DNA windows
+are emitted as **duplex** (a complementary second strand is added at assembly,
+since most DNA-binding modules engage dsDNA); `--ss-dna` keeps them single
+-stranded, and `duplex: true` on any DNA entity does the same by hand. An entity
+built from a protein's own data gets a strong prior (0.9) with that protein; a
+protein with RNA/DNA evidence gets a weak prior (0.1-0.3) with every nucleic
+acid of that kind, so RBPs rank above non-RBPs without favouring one RNA. A PDB
+window records a contact in one structure, not a sequence preference.
+
+`controls` writes composition-matched **scramble** entities for every
+low-complexity IDR tile (GR/PR/RGG and poly-charged regions, which AF3 handles
+poorly): a fully disordered protein with the tile's residues shuffled. Add them
+under `include:`, screen them against the same partners, and compare scores to
+the real tile -- a hit that survives the scramble is sequence-specific, not a
+composition artefact. The fixed decoy repeat (GA20 in `examples/nucleolus.json`)
+is a second control.
 
 ## Benchmark: calibrating thresholds
 

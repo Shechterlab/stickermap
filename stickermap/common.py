@@ -210,3 +210,28 @@ def parse_ranges(text: str) -> set[int]:
         lo, _, hi = part.partition("-")
         out.update(range(int(lo), int(hi or lo) + 1))
     return out
+
+
+_DNA_COMPLEMENT = str.maketrans("ACGTN", "TGCAN")
+
+
+def reverse_complement(seq: str) -> str:
+    """Reverse complement of a DNA sequence (5'->3' of the opposite strand)."""
+    return seq.upper().translate(_DNA_COMPLEMENT)[::-1]
+
+
+def low_complexity(seq: str, top2_frac: float = 0.7) -> tuple[bool, str]:
+    """(is low-complexity, composition tag like 'R/G').
+
+    True when the two most common residue types cover at least ``top2_frac`` of
+    the sequence: this catches GR/PR/RGG/poly-charged tiles that AF3 handles
+    poorly and that need a composition-matched negative.
+    """
+    if not seq:
+        return False, ""
+    counts: dict[str, int] = {}
+    for c in seq:
+        counts[c] = counts.get(c, 0) + 1
+    top = sorted(counts, key=lambda c: -counts[c])[:2]
+    frac = sum(counts[c] for c in top) / len(seq)
+    return frac >= top2_frac, "/".join(top)

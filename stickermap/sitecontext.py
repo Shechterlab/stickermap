@@ -31,6 +31,8 @@ import gzip
 import hashlib
 from pathlib import Path
 
+from .common import low_complexity
+
 csv.field_size_limit(1 << 30)
 
 # methylarginine state -> CCD code (Rme2 of unknown type uses site_context.rme2_default)
@@ -321,10 +323,25 @@ def sites_near(ent: dict, residues: set[int], window: int, start: int = 0, end: 
     return out
 
 
-def context_priors(entities: dict, condensates: dict, partners: list, min_score: float) -> list[dict]:
+def _compartment_sets(entities: dict) -> dict[str, set]:
+    return {n: {c["compartment"] for c in e.get("rna_compartments", [])}
+            for n, e in entities.items() if e.get("rna_compartments")}
+
+
+def compartment_factor(a: str, b: str, csets: dict, penalty: float) -> float:
+    """1.0 unless both ``a`` and ``b`` have eCLIP compartment data and share none,
+    in which case ``penalty`` (their RNA targets gather in disjoint compartments)."""
+    if a in csets and b in csets and not (csets[a] & csets[b]):
+        return penalty
+    return 1.0
+
+
+def context_priors(entities: dict, condensates: dict, partners: list, min_score: float,
+                   compartment_penalty: float = 0.5) -> list[dict]:
     """Prior rows (a, b, source, weight) from shared condensates, protein partners and
     nucleic-acid evidence (a protein with RNA/DNA contacts x each RNA/DNA entity)."""
     by_acc = {e.get("uniprot"): n for n, e in entities.items() if e.get("uniprot")}
+    csets = _compartment_sets(entities)
     rows = []
     names = sorted(by_acc.items())
     for i, (acc_a, a) in enumerate(names):
@@ -338,13 +355,19 @@ def context_priors(entities: dict, condensates: dict, partners: list, min_score:
                             shared.append((score, ma["condensate"]))
             if shared:
                 best = max(shared)
-                rows.append({"a": a, "b": b, "source": "cdcode", "weight": round(best[0] / 5, 3),
-                             "detail": f"{len(shared)} shared condensate(s), best {best[1]}"})
+                f = compartment_factor(a, b, csets, compartment_penalty)
+                detail = f"{len(shared)} shared condensate(s), best {best[1]}"
+                rows.append({"a": a, "b": b, "source": "cdcode",
+                             "weight": round(best[0] / 5 * f, 3),
+                             "detail": detail + (" [disjoint eCLIP compartments]" if f < 1 else "")})
     for acc_a, acc_b, score in partners:
         if acc_a in by_acc and acc_b in by_acc and acc_a < acc_b:
-            rows.append({"a": by_acc[acc_a], "b": by_acc[acc_b], "source": "string",
-                         "weight": round(score, 3), "detail": "protein partner table"})
-    rows += nucleic_acid_priors(entities)
+            na, nb = by_acc[acc_a], by_acc[acc_b]
+            f = compartment_factor(na, nb, csets, compartment_penalty)
+            rows.append({"a": na, "b": nb, "source": "string", "weight": round(score * f, 3),
+                         "detail": "protein partner table"
+                                   + (" [disjoint eCLIP compartments]" if f < 1 else "")})
+    rows += nucleic_acid_priors(entities, compartment_penalty)
     return rows
 
 
@@ -362,13 +385,14 @@ def na_evidence(ent: dict) -> dict[str, int]:
     return n
 
 
-def nucleic_acid_priors(entities: dict) -> list[dict]:
+def nucleic_acid_priors(entities: dict, compartment_penalty: float = 0.5) -> list[dict]:
     """Protein x RNA/DNA priors. An entity made from a protein's own data
     (``origin``) gets weight 0.9 with that protein; otherwise the weight grows
     with the number of evidence items of the matching kind (0.1 for one, 0.3 for 5+):
     a weak "binds this kind of nucleic acid" prior that ranks RBPs above other
     proteins without favouring one RNA over another."""
     rows = []
+    csets = _compartment_sets(entities)
     nas = {n: e for n, e in entities.items() if e["kind"] in ("rna", "dna")}
     for pname, pe in entities.items():
         if pe["kind"] != "protein":
@@ -380,9 +404,12 @@ def nucleic_acid_priors(entities: dict) -> list[dict]:
                              "detail": ne.get("origin_detail", "")})
             elif ev.get(ne["kind"], 0):
                 k = ev[ne["kind"]]
+                origin = ne.get("origin")
+                f = compartment_factor(pname, origin, csets, compartment_penalty) if origin else 1.0
                 rows.append({"a": pname, "b": nname, "source": f"{ne['kind']}_contacts",
-                             "weight": round(min(0.3, 0.1 + 0.05 * (k - 1)), 3),
-                             "detail": f"{k} {ne['kind'].upper()} evidence item(s)"})
+                             "weight": round(min(0.3, 0.1 + 0.05 * (k - 1)) * f, 3),
+                             "detail": f"{k} {ne['kind'].upper()} evidence item(s)"
+                                       + (" [disjoint eCLIP compartments]" if f < 1 else "")})
     return rows
 
 
@@ -410,12 +437,61 @@ def _shuffle_control(seq: str, avoid: list[str], seed: int) -> str | None:
     return None
 
 
+def _scramble(seq: str, seed: int) -> str:
+    """Composition-preserving shuffle that is not the original sequence."""
+    import random
+    rng = random.Random(seed)
+    chars = list(seq)
+    for _ in range(200):
+        rng.shuffle(chars)
+        if "".join(chars) != seq:
+            return "".join(chars)
+    return "".join(chars)
+
+
+def control_entities(entities: dict, tile_len: int, tile_step: int,
+                     top2_frac: float) -> tuple[dict, list[dict]]:
+    """Composition-matched scramble entities for low-complexity IDR tiles.
+
+    GR/PR/RGG and poly-charged tiles are a hard case for AF3, so a hit there
+    needs a negative of the same amino-acid composition. For each low-complexity
+    tile this builds a fully disordered protein entity with the tile's residues
+    shuffled: screen it against the same partners and compare scores. (A fixed
+    decoy repeat such as GA20 in examples/nucleolus.json is a second control.)
+    """
+    from .combos import tiles as _tiles
+    frag: dict[str, dict] = {"proteins": {}}
+    rows: list[dict] = []
+    for name, e in entities.items():
+        if e["kind"] != "protein":
+            continue
+        tag = _safe(e.get("gene") or name)
+        seen: set[str] = set()
+        for a, b in e.get("idrs", []):
+            for ts, te in _tiles(a, b, tile_len, tile_step):
+                sub = e["sequence"][ts - 1:te]
+                lc, comp = low_complexity(sub, top2_frac)
+                if not lc or sub in seen:
+                    continue
+                seen.add(sub)
+                scr = _scramble(sub, seed=sum(map(ord, sub)))
+                cname = f"{tag}_scr_{ts}_{te}"
+                frag["proteins"][cname] = {"sequence": scr, "idrs": "all", "msa": False,
+                                           "context": False}
+                rows.append({"entity": cname, "source": name, "region": f"{ts}-{te}",
+                             "composition": comp, "sequence": scr})
+    return ({"proteins": frag["proteins"]} if frag["proteins"] else {}), rows
+
+
 def nucleic_acid_entities(entities: dict, kinds: set[str], max_windows: int, min_len: int,
-                          rbns_repeats: int) -> tuple[dict, list[dict]]:
+                          rbns_repeats: int, duplex_dna: bool = True) -> tuple[dict, list[dict]]:
     """RNA/DNA entities built from each protein's own nucleic-acid data.
 
     pdb    distinct PDB windows that a context site contacts (17 nt, ranked by
-           number of PDB entries); a contact in a structure, not a preference
+           number of PDB entries); a contact in a structure, not a preference.
+           DNA windows are marked ``duplex`` (a second complementary strand is
+           added at assembly) unless ``duplex_dna`` is false, since most
+           DNA-binding modules engage double-stranded DNA
     rbns   the top RNA Bind-n-Seq 5-mer repeated ``rbns_repeats`` times (4 gives a
            20-mer, the length of the ENCODE RBNS random region), plus a
            same-composition shuffle with none of the reported top 5-mers as control
@@ -455,7 +531,10 @@ def nucleic_acid_entities(entities: dict, kinds: set[str], max_windows: int, min
             name = f"{tag}_pdb{w['kind']}{i}"
             detail = (f"PDB {w['kind'].upper()} window contacted near {','.join(w['sites'])} "
                       f"({w['type']}, {w['molecule']}, {w['entries']} entries)")
-            frag[w["kind"] + "s"][name] = {"sequence": w["seq"], "origin": pname, "origin_detail": detail}
+            entry = {"sequence": w["seq"], "origin": pname, "origin_detail": detail}
+            if w["kind"] == "dna" and duplex_dna:
+                entry["duplex"] = True
+            frag[w["kind"] + "s"][name] = entry
             rows.append({"entity": name, "kind": w["kind"], "protein": pname, "source": "pdb",
                          "sequence": w["seq"], "detail": detail})
         rb = pe.get("rbns")

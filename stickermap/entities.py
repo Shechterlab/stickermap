@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from . import ptm, sitecontext
-from .common import NA_KINDS, NAME_RE, Unit, read_json, workdir
+from .common import NA_KINDS, NAME_RE, Unit, read_json, reverse_complement, workdir
 
 UNIPROT_URL = "https://rest.uniprot.org/uniprotkb/{acc}.json"
 
@@ -179,8 +179,13 @@ def resolve_na(name: str, spec: dict, kind: str) -> dict:
         code = ptm.to_ccd(item["type"])
         ptm.check_parent(code, seq[item["pos"] - 1], f"{name} base {item['pos']}")
         mods.append({"pos": item["pos"], "ccd": code})
+    duplex = bool(spec.get("duplex", False)) and kind == "dna"
+    complement = reverse_complement(seq) if duplex else ""
+    if duplex and int(spec.get("copies", 1)) != 1:
+        raise ValueError(f"{name}: a duplex DNA entity must have copies: 1.")
     return {"kind": kind, "sequence": seq, "modifications": mods,
             "copies": int(spec.get("copies", 1)), "msa": bool(spec.get("msa", False)),
+            "complement": complement,  # second strand for duplex DNA (empty = single-stranded)
             # protein whose data this RNA/DNA came from (context-nucleic-acids), if any
             "origin": spec.get("origin", ""), "origin_detail": spec.get("origin_detail", "")}
 

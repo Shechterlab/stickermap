@@ -161,3 +161,71 @@ def test_parse_kd_and_concordance():
     # matched: only pairs with equal modification tokens count
     c, n = benchmark.concordance([0.9, 0.5, 0.2, 0.1], kds, matched=[12, 12, 11, 11])
     assert n == 1 and c == 1.0  # (1 uM, 10 uM); the two censored Kds stay unordered
+
+
+def test_reverse_complement_and_duplex_entities():
+    from stickermap.common import reverse_complement
+    assert reverse_complement("AAAGGGTTTCCC") == "GGGAAACCCTTT"
+    site = {"pos": 10, "residue": "R", "mark": "methylarginine", "state": "Rme1",
+            "na": {"contact": "dna_near", "window": "ACGT[A]CGTACGTACGT", "entries": "2",
+                   "types": ["other_dna"], "molecule": "DNA (20-MER)"}}
+    ent = {"kind": "protein", "gene": "G", "rbns": None, "context_sites": [site]}
+    frag, _ = sitecontext.nucleic_acid_entities({"G": ent}, {"dna"}, 3, 8, 4, duplex_dna=True)
+    assert frag["dnas"]["G_pdbdna1"]["duplex"] is True
+    frag_ss, _ = sitecontext.nucleic_acid_entities({"G": ent}, {"dna"}, 3, 8, 4, duplex_dna=False)
+    assert "duplex" not in frag_ss["dnas"]["G_pdbdna1"]
+
+
+def test_duplex_dna_assembly_emits_second_strand():
+    from stickermap.assemble import Assembler, chain_ids
+    from stickermap.common import Unit, reverse_complement
+    ents = {"P": {"kind": "protein", "sequence": "MRGRGG", "msa": False, "ptms": [],
+                  "idrs": [], "domains": []},
+            "D": {"kind": "dna", "sequence": "AAAGGGTTTCCC", "complement": reverse_complement("AAAGGGTTTCCC"),
+                  "modifications": [], "copies": 1, "msa": False, "origin": "", "origin_detail": ""}}
+    units = [Unit("P", 1, 6, "unmod"), Unit("D", kind="dna")]
+    assert [len(x) for x in chain_ids(units, ents)] == [1, 2]  # P: 1 chain, D: 2 strands
+    a = Assembler.__new__(Assembler)
+    a.cfg = {"af3": {"seeds": [1]}, "stage2": {"min_msa_coverage": 0.5}}
+    a.ents = ents
+    a._cache = {}
+    seqs = a.job("t", units)["sequences"]
+    dna = [s["dna"] for s in seqs if "dna" in s]
+    assert len(dna) == 2
+    assert dna[0]["sequence"] == "AAAGGGTTTCCC" and dna[1]["sequence"] == "GGGAAACCCTTT"
+    assert {dna[0]["id"], dna[1]["id"]} == {"B", "C"}
+    assert a.tokens(units) == 6 + 12 + 12
+
+
+def test_low_complexity_and_control_entities():
+    from stickermap.common import low_complexity
+    assert low_complexity("GRGRGRGRGRGR")[0] and low_complexity("GRGRGRGRGRGR")[1] in ("G/R", "R/G")
+    assert not low_complexity("MKTAYIAKQRQISFVK")[0]
+    seq = "GRGRGRGRGRGRGRGRGRGR" + "MKTAYIAKQRQISFVKSHF"  # first 20 low-complexity, rest not
+    ent = {"kind": "protein", "gene": "RGGP", "sequence": seq, "idrs": [[1, len(seq)]]}
+    frag, rows = sitecontext.control_entities({"P": ent}, tile_len=20, tile_step=20, top2_frac=0.7)
+    assert [r["region"] for r in rows] == ["1-20"]  # only the GR tile is low-complexity
+    src = frag["proteins"]["RGGP_scr_1_20"]
+    assert sorted(src["sequence"]) == sorted(seq[:20])      # composition preserved
+    assert src["sequence"] != seq[:20]                      # actually shuffled
+    assert src["msa"] is False and src["context"] is False
+    assert rows[0]["composition"] in ("G/R", "R/G")
+
+
+def test_compartment_downweights_priors():
+    from stickermap import sitecontext as sc
+    # two proteins, disjoint eCLIP compartments; one RNA built from protein B's data
+    ents = {
+        "A": {"kind": "protein", "uniprot": "A1", "rna_compartments": [{"compartment": "Nucleolus"}],
+              "context_sites": [{"na": {"contact": "rna"}}], "na_regions": [], "rbns": None},
+        "B": {"kind": "protein", "uniprot": "B1", "rna_compartments": [{"compartment": "ER membrane"}],
+              "context_sites": [], "na_regions": [], "rbns": None},
+        "B_rna": {"kind": "rna", "origin": "B"},
+    }
+    rows = {(r["a"], r["b"]): r for r in sc.nucleic_acid_priors(ents, compartment_penalty=0.5)}
+    assert rows[("B", "B_rna")]["weight"] == 0.9                     # own data, not down-weighted
+    aw = rows[("A", "B_rna")]                                        # A vs B's RNA: disjoint
+    assert aw["weight"] == pytest.approx(0.05) and "disjoint" in aw["detail"]
+    csets = sc._compartment_sets(ents)
+    assert sc.compartment_factor("A", "B", csets, 0.5) == 0.5
+    assert sc.compartment_factor("A", "A", csets, 0.5) == 1.0        # shares with itself

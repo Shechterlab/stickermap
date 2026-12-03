@@ -73,7 +73,8 @@ def cmd_context_priors(cfg, args):
                          "or add RNA/DNA entities for nucleic-acid priors.")
     accs = {e["uniprot"] for e in ents.values() if e.get("uniprot")}
     rows = sitecontext.context_priors(ents, sitecontext.load_condensates(sc["condensates"], accs),
-                                      sitecontext.load_partners(sc["partners"], accs), args.min_score)
+                                      sitecontext.load_partners(sc["partners"], accs), args.min_score,
+                                      compartment_penalty=args.compartment_penalty)
     path = Path(args.out) if args.out else Path(cfg["workdir"]) / "context_priors.tsv"
     write_tsv(path, rows, ["a", "b", "source", "weight", "detail"])
     print(f"Wrote {len(rows)} prior rows to {path}. Add it to 'priors:' in the config to use it.")
@@ -86,7 +87,7 @@ def cmd_context_nucleic_acids(cfg, args):
     ents = entities.load(cfg)
     kinds = {k.strip() for k in args.kinds.split(",") if k.strip()}
     frag, rows = sitecontext.nucleic_acid_entities(ents, kinds, args.max_windows, args.min_len,
-                                                   args.rbns_repeats)
+                                                   args.rbns_repeats, duplex_dna=not args.ss_dna)
     for r in rows:
         if not r["entity"]:
             print(f"  [{r['protein']}] {r['detail']}")
@@ -104,6 +105,25 @@ def cmd_context_nucleic_acids(cfg, args):
     print(f"Wrote {sum(len(v) for v in frag.values())} nucleic-acid entities to {out} "
           f"({', '.join(f'{k} {v}' for k, v in sorted(by.items())) or 'none'}).")
     print("Add it under 'include:' in the entities file, then re-run fetch and context-priors.")
+
+
+CONTROL_COLS = ["entity", "source", "region", "composition", "sequence"]
+
+
+def cmd_controls(cfg, args):
+    ents = entities.load(cfg)
+    s2 = cfg["stage2"]
+    frag, rows = sitecontext.control_entities(ents, s2["tile_len"], s2["tile_step"], args.top2_frac)
+    clash = [r["entity"] for r in rows if r["entity"] in ents
+             and ents[r["entity"]].get("sequence") != r["sequence"]]
+    if clash:
+        raise SystemExit(f"Entity name(s) already used with another sequence: {', '.join(clash)}")
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "control_entities.json"
+    out.write_text(json.dumps(frag, indent=1))
+    write_tsv(out.with_suffix(".tsv"), rows, CONTROL_COLS)
+    print(f"Wrote {len(rows)} composition-matched control entities to {out}.")
+    print("Add it under 'include:' in the entities file, then re-run fetch; screen the scramble "
+          "entities against the same partners and compare scores to the real tile.")
 
 
 def cmd_msa(cfg, args):
@@ -285,13 +305,24 @@ def main(argv=None):
     p.add_argument("--min-score", type=float, default=2.0,
                    help="lowest CD-CODE confidence (0-5) for a shared condensate to count")
     p.add_argument("--out", help="output TSV (default: <workdir>/context_priors.tsv)")
+    p.add_argument("--compartment-penalty", type=float, default=0.5,
+                   help="weight multiplier when two proteins' eCLIP RNA targets gather in "
+                        "disjoint compartments (1.0 = off)")
     p.set_defaults(fn=cmd_context_priors)
+    p = sub.add_parser("controls",
+                       help="stage 0: composition-matched scramble entities for low-complexity tiles")
+    p.add_argument("--top2-frac", type=float, default=0.7,
+                   help="a tile is low-complexity if its two commonest residues cover this fraction")
+    p.add_argument("--out", help="output JSON (default: <workdir>/control_entities.json)")
+    p.set_defaults(fn=cmd_controls)
     p = sub.add_parser("context-nucleic-acids",
                        help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
     p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is single-stranded)")
     p.add_argument("--max-windows", type=int, default=3, help="PDB windows per protein and kind (RNA, DNA)")
     p.add_argument("--min-len", type=int, default=8, help="shortest window kept (nt)")
     p.add_argument("--rbns-repeats", type=int, default=4, help="copies of the top 5-mer in a probe")
+    p.add_argument("--ss-dna", action="store_true",
+                   help="keep DNA windows single-stranded (default: add the complementary strand)")
     p.add_argument("--out", help="output JSON (default: <workdir>/context_nucleic_acids.json)")
     p.set_defaults(fn=cmd_context_nucleic_acids)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
