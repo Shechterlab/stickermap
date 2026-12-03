@@ -270,3 +270,21 @@ def test_duplex_dna_scoring_includes_complement(tmp_path):
     bad = Prediction(tmp_path, job, units, {"score": {"contact_prob": 0.5, "pae_cutoff": 10.0}})
     assert bad.ids == [["A"], ["B"]]
     assert bad.pair(0, 1)["contact_max"] == 0.0
+
+
+def test_preflight_mock_passes_and_missing_weights_fail(tmp_path):
+    from stickermap.cli import main
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(f"workdir: {tmp_path}/work\nentities: {root}/examples/nucleolus.json\n"
+                   f"slurm: {{env: {root}/slurm/env_mock.sh}}\n")
+    main(["-c", str(cfg), "preflight"])  # mock: no container run, passes
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "af3.bin.zst").write_text("x")
+    env = tmp_path / "env.sh"
+    env.write_text(f"export AF3_MODELS={tmp_path}/models\naf3_run() {{ echo usage; }}\n")
+    cfg.write_text(f"workdir: {tmp_path}/work\nentities: {root}/examples/nucleolus.json\n"
+                   f"slurm: {{env: {env}}}\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["-c", str(cfg), "preflight", "--no-run"])
+    assert exc.value.code == 1  # weights only compressed -> hard fail

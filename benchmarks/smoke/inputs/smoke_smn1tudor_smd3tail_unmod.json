@@ -1,0 +1,28 @@
+{
+ "name": "smoke_smn1tudor_smd3tail_unmod",
+ "modelSeeds": [
+  1
+ ],
+ "sequences": [
+  {
+   "protein": {
+    "id": "A",
+    "sequence": "SQKKNTAASLQQWKVGDKCSAIWSEDGCIYPATIASIDFKRETCVVVYTGYGNREEQNLSDLLSPICEVANNIEQNAQENENESQVSTDES",
+    "unpairedMsa": "",
+    "pairedMsa": "",
+    "templates": []
+   }
+  },
+  {
+   "protein": {
+    "id": "B",
+    "sequence": "NKNQGSGAGRGKAAILKAQVAARGRGRGMGRGNIFQKRR",
+    "unpairedMsa": "",
+    "pairedMsa": "",
+    "templates": []
+   }
+  }
+ ],
+ "dialect": "alphafold3",
+ "version": 2
+}

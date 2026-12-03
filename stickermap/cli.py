@@ -126,6 +126,77 @@ def cmd_controls(cfg, args):
           "entities against the same partners and compare scores to the real tile.")
 
 
+# Shell checks run after sourcing the env file. Each prints CHECK|name|status|detail.
+# Variable names cover both slurm/env.sh and slurm/env_einstein.sh; unset ones are skipped.
+_PREFLIGHT_SH = r"""
+set +e
+source "$1" >/dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && echo "CHECK|env_sources|ok|$1" || echo "CHECK|env_sources|fail|$1 (exit $rc)"
+[ "$(type -t af3_run)" = function ] && echo "CHECK|af3_run_defined|ok|" \
+  || echo "CHECK|af3_run_defined|fail|af3_run is not defined by the env file"
+img="${AF3_IMAGE:-${AF3_SIF:-}}"
+if [ -n "$img" ]; then
+  [ -r "$img" ] && echo "CHECK|image_readable|ok|$img" || echo "CHECK|image_readable|fail|$img"
+fi
+mdl="${AF3_MODEL_DIR:-${AF3_MODELS:-}}"
+if [ -n "$mdl" ]; then
+  if [ -r "$mdl/af3.bin" ]; then echo "CHECK|weights_readable|ok|$mdl/af3.bin"
+  elif [ -r "$mdl/af3.bin.zst" ]; then
+    echo "CHECK|weights_readable|fail|only af3.bin.zst in $mdl: decompress with 'zstd -d af3.bin.zst'"
+  elif [ -e "$mdl/af3.bin" ]; then
+    echo "CHECK|weights_readable|fail|$mdl/af3.bin exists but is not readable: set AF3_MODEL_DIR to your own copy"
+  else echo "CHECK|weights_readable|fail|no af3.bin in $mdl"; fi
+fi
+db="${AF3_DATABASES:-${AF3_DB:-}}"
+if [ -n "$db" ]; then
+  [ -r "$db" ] && echo "CHECK|databases_readable|ok|$db" || echo "CHECK|databases_readable|fail|$db"
+  if [ -d "$db/mmcif_files" ]; then
+    { [ -r "$db/mmcif_files" ] && [ -x "$db/mmcif_files" ]; } \
+      && echo "CHECK|mmcif_templates|ok|$db/mmcif_files" \
+      || echo "CHECK|mmcif_templates|warn|$db/mmcif_files unreadable: templates off unless fixed; AF3_MSA_FLAGS=--norun_templates"
+  fi
+fi
+if command -v nvidia-smi >/dev/null 2>&1; then
+  g=$(nvidia-smi -L 2>/dev/null | head -1)
+  [ -n "$g" ] && echo "CHECK|gpu_visible|ok|$g" || echo "CHECK|gpu_visible|warn|nvidia-smi found but lists no GPU"
+else echo "CHECK|gpu_visible|skip|no nvidia-smi (expected on a login or CPU node)"; fi
+"""
+
+
+def cmd_preflight(cfg, args):
+    """Check the cluster env in seconds, before a Slurm array can fail mid-run."""
+    env = cfg["slurm"]["env"]
+    if not Path(env).exists():
+        raise SystemExit(f"preflight: env file not found: {env}")
+    out = subprocess.run(["bash", "-c", _PREFLIGHT_SH, "_", env],
+                         capture_output=True, text=True).stdout
+    checks = [line.split("|", 3)[1:] for line in out.splitlines() if line.startswith("CHECK|")]
+    mock = "mock" in Path(env).name
+    if args.no_run or mock:
+        checks.append(["af3_run_help", "skip",
+                       "mock env (no container)" if mock else "--no-run given"])
+    else:  # the real end-to-end check: start the container and print run_alphafold.py --help
+        cmd = f'source "{env}" >/dev/null 2>&1 && af3_run --help'
+        try:
+            r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
+                               timeout=args.timeout)
+            ok = r.returncode == 0 and ("model_dir" in r.stdout + r.stderr or r.stdout)
+            checks.append(["af3_run_help", "ok" if ok else "fail",
+                           "container ran run_alphafold.py --help" if ok
+                           else (r.stderr.strip().splitlines() or ["non-zero exit"])[-1][:160]])
+        except subprocess.TimeoutExpired:
+            checks.append(["af3_run_help", "fail", f"timed out after {args.timeout}s"])
+    width = max(len(c[0]) for c in checks)
+    mark = {"ok": "PASS", "fail": "FAIL", "warn": "WARN", "skip": "skip"}
+    for name, status, detail in checks:
+        print(f"  {mark.get(status, status):4}  {name:<{width}}  {detail}")
+    failed = [c[0] for c in checks if c[1] == "fail"]
+    print(f"preflight: {'FAILED: ' + ', '.join(failed) if failed else 'all hard checks passed'}"
+          f" ({env})")
+    if failed:
+        raise SystemExit(1)
+
+
 def cmd_msa(cfg, args):
     print(json.dumps(assemble.write_msa_inputs(cfg, entities.load(cfg))))
 
@@ -309,6 +380,10 @@ def main(argv=None):
                    help="weight multiplier when two proteins' eCLIP RNA targets gather in "
                         "disjoint compartments (1.0 = off)")
     p.set_defaults(fn=cmd_context_priors)
+    p = sub.add_parser("preflight", help="check the cluster AF3 env before submitting")
+    p.add_argument("--no-run", action="store_true", help="skip starting the container")
+    p.add_argument("--timeout", type=int, default=300, help="seconds for af3_run --help")
+    p.set_defaults(fn=cmd_preflight)
     p = sub.add_parser("controls",
                        help="stage 0: composition-matched scramble entities for low-complexity tiles")
     p.add_argument("--top2-frac", type=float, default=0.7,

@@ -37,8 +37,10 @@ the `af3_run` function. `slurm/env.sh` is the generic Singularity template;
 `slurm/env_einstein.sh` drives the Einstein HPC `alphafold3` module (it reads the
 module's `AF3_IMAGE`/`AF3_MODELS`/`AF3_DATABASES`, drops `--nv` for the CPU data
 pipeline, and lets `AF3_MODEL_DIR` point at a private weights copy until the
-shared `af3.bin` is group-readable). Check it on a compute node with
-`source slurm/env_einstein.sh && af3_run --help`, then:
+shared `af3.bin` is group-readable). Check the env in seconds with
+`python -m stickermap -c config.yaml preflight` (image, weights, databases,
+`mmcif_files`, GPU, and a real `af3_run --help`; `--no-run` skips the container
+on a login node), run the one-pair smoke test in `benchmarks/smoke/`, then:
 
 ```bash
 S="python -m stickermap -c config.yaml"
