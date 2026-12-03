@@ -1,0 +1,27 @@
+# Methylarginine affinity ladder: Liu et al. 2012 PLoS ONE 7:e30375, Table 1 (FP Kd, uM).
+# SND1 values for the PIWIL1-R4 series and H3R2me2s are from Liu et al. 2010 PNAS, as cited in that table.
+# label rule (for classification only): positive = measured Kd <= 100 uM; decoy = no binding or Kd > 300 uM;
+# empty = in between (>150, >200). The ladder statistics use kd_um and ignore the labels.
+label	stage	group	series	kd_um	units	note
+decoy	2		SMN1	>300	SMN1:80-170:unmod;PIWIL1_R4_un:1-16:unmod	PIWIL1_R4_un
+	2		SMN1	>150	SMN1:80-170:unmod;PIWIL1_R4_me1:1-16:mod	PIWIL1_R4_me1
+positive	2		SMN1	97±3	SMN1:80-170:unmod;PIWIL1_R4_me2a:1-16:mod	PIWIL1_R4_me2a
+positive	2		SMN1	34±2	SMN1:80-170:unmod;PIWIL1_R4_me2s:1-16:mod	PIWIL1_R4_me2s
+positive	2		SMN1	94±4	SMN1:80-170:unmod;SmD3_RSDMA:1-8:mod	SmD3_RSDMA
+decoy	2		SMN1	>300	SMN1:80-170:unmod;SmB165_SD:1-10:mod	SmB165_SD
+decoy	2		SMN1	>400	SMN1:80-170:unmod;SmB214_SD:1-10:mod	SmB214_SD
+decoy	2		SMN1	>500	SMN1:80-170:unmod;SmB221_SD:1-9:mod	SmB221_SD
+decoy	2		SMN1	>300	SMN1:80-170:unmod;H3R2_me1:1-11:mod	H3R2_me1
+	2		SMN1	>200	SMN1:80-170:unmod;H3R2_me2a:1-11:mod	H3R2_me2a
+	2		SMN1	>150	SMN1:80-170:unmod;H3R2_me2s:1-11:mod	H3R2_me2s
+positive	2		SND1	94±6	SND1:650-910:unmod;PIWIL1_R4_un:1-16:unmod	PIWIL1_R4_un
+positive	2		SND1	19±1	SND1:650-910:unmod;PIWIL1_R4_me1:1-16:mod	PIWIL1_R4_me1
+positive	2		SND1	42±2	SND1:650-910:unmod;PIWIL1_R4_me2a:1-16:mod	PIWIL1_R4_me2a
+positive	2		SND1	10±1	SND1:650-910:unmod;PIWIL1_R4_me2s:1-16:mod	PIWIL1_R4_me2s
+positive	2		SND1	56±8	SND1:650-910:unmod;SmD3_RSDMA:1-8:mod	SmD3_RSDMA
+decoy	2		SND1	>500	SND1:650-910:unmod;SmB165_SD:1-10:mod	SmB165_SD
+decoy	2		SND1	NB	SND1:650-910:unmod;SmB214_SD:1-10:mod	SmB214_SD
+decoy	2		SND1	NB	SND1:650-910:unmod;SmB221_SD:1-9:mod	SmB221_SD
+decoy	2		SND1	>300	SND1:650-910:unmod;H3R2_me1:1-11:mod	H3R2_me1
+decoy	2		SND1	>300	SND1:650-910:unmod;H3R2_me2a:1-11:mod	H3R2_me2a
+positive	2		SND1	99±6	SND1:650-910:unmod;H3R2_me2s:1-11:mod	H3R2_me2s

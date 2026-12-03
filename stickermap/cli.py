@@ -7,8 +7,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from . import assemble, benchmark, combos, entities, score, sites
-from .common import load_config, read_tsv, workdir, write_tsv
+from . import assemble, benchmark, combos, entities, score, sitecontext, sites
+from .common import load_config, parse_ranges, read_tsv, workdir, write_tsv
 
 
 def _stage_file(cfg, stage, name) -> Path:
@@ -21,12 +21,89 @@ def _need(path: Path, hint: str) -> list[dict]:
     return read_tsv(path)
 
 
+CONTEXT_COLS = ["entity", "gene", "uniprot", "context_sites", "modelled_ptms", "dense_regions",
+                "reader_of", "condensates", "na_sites", "na_regions", "rbns_top", "rna_compartments"]
+
+
+def context_rows(ents: dict) -> list[dict]:
+    rows = []
+    for name, e in ents.items():
+        if e["kind"] != "protein":
+            continue
+        by_mark: dict[str, int] = {}
+        for x in e.get("context_sites", []):
+            by_mark[x["mark"]] = by_mark.get(x["mark"], 0) + 1
+        conds = sorted(e.get("condensates", []), key=lambda c: -(c["score"] or 0))
+        rows.append({
+            "entity": name, "gene": e.get("gene") or "", "uniprot": e.get("uniprot") or "",
+            "context_sites": "; ".join(f"{k}:{v}" for k, v in sorted(by_mark.items())),
+            "modelled_ptms": len(e["ptms"]),
+            "dense_regions": ",".join(f"{a}-{b}" for a, b in e.get("dense_regions", [])),
+            "reader_of": "; ".join(sorted({f"{r['mark']} ({r['class']}, {r['basis']})"
+                                           for r in e.get("reader_of", [])})),
+            "condensates": "; ".join(f"{c['name'] or c['condensate']}:{c['role'] or '-'}:{c['score']}"
+                                     for c in conds[:8]),
+            "na_sites": ",".join(f"{sitecontext.label(x)}[{sitecontext.na_kind(x)}]"
+                                 for x in e.get("context_sites", []) if sitecontext.na_kind(x)),
+            "na_regions": ",".join(f"{r['start']}-{r['end']}:{r['na']}" for r in e.get("na_regions", [])),
+            "rbns_top": ",".join((e.get("rbns") or {}).get("kmers", [])[:3]),
+            "rna_compartments": "; ".join(f"{c['compartment']} ({c['map']}, OR {c['odds_ratio']:.1f})"
+                                          for c in e.get("rna_compartments", []))})
+    return rows
+
+
 def cmd_fetch(cfg, args):
     ents = entities.resolve(cfg)
     for name, e in ents.items():
         extra = (f"domains={len(e['domains'])} idrs={len(e['idrs'])} ptms={len(e['ptms'])} "
                  f"msa={e['msa']}") if e["kind"] == "protein" else f"copies={e['copies']}"
+        if e["kind"] == "protein" and (e.get("context_sites") or e.get("reader_of")):
+            extra += (f" context_sites={len(e['context_sites'])}"
+                      f" reader={'yes' if e['reader_of'] else 'no'}")
         print(f"{name:14s} {e['kind']:8s} len={len(e['sequence']):5d} {extra}")
+    write_tsv(Path(cfg["workdir"]) / "context.tsv", context_rows(ents), CONTEXT_COLS)
+
+
+def cmd_context_priors(cfg, args):
+    ents = entities.load(cfg)
+    sc = cfg["site_context"]
+    if not (sc["condensates"] or sc["partners"]
+            or any(e["kind"] in ("rna", "dna") for e in ents.values())):
+        raise SystemExit("Set site_context.condensates and/or site_context.partners in the config, "
+                         "or add RNA/DNA entities for nucleic-acid priors.")
+    accs = {e["uniprot"] for e in ents.values() if e.get("uniprot")}
+    rows = sitecontext.context_priors(ents, sitecontext.load_condensates(sc["condensates"], accs),
+                                      sitecontext.load_partners(sc["partners"], accs), args.min_score)
+    path = Path(args.out) if args.out else Path(cfg["workdir"]) / "context_priors.tsv"
+    write_tsv(path, rows, ["a", "b", "source", "weight", "detail"])
+    print(f"Wrote {len(rows)} prior rows to {path}. Add it to 'priors:' in the config to use it.")
+
+
+NA_ENTITY_COLS = ["entity", "kind", "protein", "source", "sequence", "detail"]
+
+
+def cmd_context_nucleic_acids(cfg, args):
+    ents = entities.load(cfg)
+    kinds = {k.strip() for k in args.kinds.split(",") if k.strip()}
+    frag, rows = sitecontext.nucleic_acid_entities(ents, kinds, args.max_windows, args.min_len,
+                                                   args.rbns_repeats)
+    for r in rows:
+        if not r["entity"]:
+            print(f"  [{r['protein']}] {r['detail']}")
+    clash = [r["entity"] for r in rows if r["entity"] in ents
+             and ents[r["entity"]].get("sequence") != r["sequence"].upper()]
+    if clash:  # the same name with the same sequence is this file, already included
+        raise SystemExit(f"Entity name(s) already used with another sequence: {', '.join(clash)}")
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "context_nucleic_acids.json"
+    out.write_text(json.dumps(frag, indent=1))
+    write_tsv(out.with_suffix(".tsv"), rows, NA_ENTITY_COLS)
+    by = {}
+    for r in rows:
+        if r["entity"]:
+            by[r["source"]] = by.get(r["source"], 0) + 1
+    print(f"Wrote {sum(len(v) for v in frag.values())} nucleic-acid entities to {out} "
+          f"({', '.join(f'{k} {v}' for k, v in sorted(by.items())) or 'none'}).")
+    print("Add it under 'include:' in the entities file, then re-run fetch and context-priors.")
 
 
 def cmd_msa(cfg, args):
@@ -41,9 +118,13 @@ def cmd_pairs(cfg, args):
 
 def cmd_tiles(cfg, args):
     s1 = _need(_stage_file(cfg, 1, "scores.tsv"), "Run 'score --stage 1' first.")
-    rows = combos.stage2_tiles(cfg, entities.load(cfg), s1, use_all=args.all)
+    stats: dict = {}
+    rows = combos.stage2_tiles(cfg, entities.load(cfg), s1, use_all=args.all, stats=stats)
     write_tsv(_stage_file(cfg, 2, "combos.tsv"), rows, combos.S2_COLS)
-    print(f"stage 2: {len(rows)} tile/domain jobs")
+    s2 = cfg["stage2"]
+    print(f"stage 2: {len(rows)} tile/domain jobs; tiles kept {stats['tiles_considered'] - stats['tiles_filtered']}"
+          f" of {stats['tiles_considered']} (tile_filter: {s2['tile_filter']}); modified twins "
+          f"{stats['twins']}, skipped {stats['twins_skipped']} (model_ptms: {s2['model_ptms']})")
 
 
 def cmd_sets(cfg, args):
@@ -52,8 +133,15 @@ def cmd_sets(cfg, args):
     s2 = read_tsv(s2_path) if s2_path.exists() else []
     interfaces = sites.collect_interfaces(s1, s2, cfg["stage3"]["metric"])
     found = sites.build_sites(interfaces, cfg["stage3"]["site_overlap"])
-    write_tsv(_stage_file(cfg, 3, "sites.tsv"), sites.site_rows(found),
-              ["entity", "site", "residues", "n_interfaces", "partners", "interfaces"])
+    site_table = sites.site_rows(found)
+    ents = entities.load(cfg)
+    window = cfg["site_context"]["window"]
+    for row in site_table:
+        ent = ents.get(row["entity"], {})
+        near = sitecontext.sites_near(ent, parse_ranges(row["residues"]), window)
+        row["modulators"] = ",".join(map(sitecontext.label, near))
+    write_tsv(_stage_file(cfg, 3, "sites.tsv"), site_table,
+              ["entity", "site", "residues", "n_interfaces", "partners", "modulators", "interfaces"])
     write_tsv(_stage_file(cfg, 3, "valency.tsv"), sites.valency_rows(found),
               ["entity", "n_sites", "n_partners", "contested_sites", "partners"])
     rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"])
@@ -94,18 +182,31 @@ def cmd_bench_prepare(cfg, args):
     rows = benchmark.read_benchmark(args.file, ents)
     write_tsv(workdir(cfg, "benchmark") / "combos.tsv", rows, benchmark.BENCH_COLS)
     n_pos = sum(r["label"] == "positive" for r in rows)
-    print(f"benchmark: {n_pos} positives, {len(rows) - n_pos} decoys")
+    n_dec = sum(r["label"] == "decoy" for r in rows)
+    n_kd = sum(bool(r["kd_um"]) for r in rows)
+    print(f"benchmark: {n_pos} positives, {n_dec} decoys, {n_kd} with a Kd "
+          f"({len(rows) - n_pos - n_dec} unlabelled)")
     print(json.dumps(assemble.write_inputs(cfg, ents, "benchmark", rows)))
 
 
 def cmd_bench_score(cfg, args):
     base = workdir(cfg, "benchmark")
-    rows, missing = benchmark.score_rows(cfg, _need(base / "combos.tsv", "Run bench-prepare first."))
+    rows, missing = benchmark.score_rows(cfg, _need(base / "combos.tsv", "Run bench-prepare first."),
+                                         entities.load(cfg))
     write_tsv(base / "scores.tsv", rows)
     summary, curves, calibration = benchmark.evaluate(cfg, rows)
     write_tsv(base / "summary.tsv", summary, benchmark.SUMMARY_COLS)
     write_tsv(base / "curves.tsv", curves, benchmark.CURVE_COLS)
     print(f"benchmark: scored {len(rows)} jobs, {missing} without output")
+    lad = benchmark.ladder(rows)
+    if lad:
+        write_tsv(base / "ladder.tsv", lad, benchmark.LADDER_COLS)
+        print("affinity ladder (c_index: share of known-order pairs ranked correctly; 0.5 = chance):")
+        for r in lad:
+            if r["series"] == "ALL" or len({x["series"] for x in lad}) == 1:
+                print(f"  {r['series']:8s} {r['metric']:11s} c_index={r['c_index'] or '-'} "
+                      f"over {r['comparable_pairs']} pairs; same-modification pairs only: "
+                      f"{r['c_index_mod_matched'] or '-'} over {r['mod_matched_pairs']}")
     for r in summary:
         print("  stage {stage} {metric:9s} n={n_positive}+/{n_decoy}-  AUROC={a}  AP={ap}  "
               "threshold={t} (precision {p}, recall {rc})".format(
@@ -137,12 +238,21 @@ def cmd_score(cfg, args):
     out, missing = score.score_pairs(cfg, stage, rows)
     cols = (combos.S1_COLS if stage == 1 else combos.S2_COLS) + score.PAIR_COLS
     metric = cfg[f"stage{stage}"]["metric"]
+    ents = entities.load(cfg)
+    window = cfg["site_context"]["window"]
+    score.annotate_modulators(out, ents, window)
+    cols += score.MOD_COLS
     if stage == 2:
         score.add_ptm_delta(out, metric)
         cols.append("delta_mod")
-        write_tsv(_stage_file(cfg, 2, "motifs.tsv"), score.call_motifs(out, metric),
+        motifs = score.call_motifs(out, metric)
+        for m in motifs:
+            near = sitecontext.sites_near(ents.get(m["protein"], {}),
+                                          parse_ranges(m["motif_footprint"]), window)
+            m["modulators"] = ",".join(map(sitecontext.label, near))
+        write_tsv(_stage_file(cfg, 2, "motifs.tsv"), motifs,
                   ["protein", "target", "state", "tiles_span", "n_tiles", "best_job",
-                   f"best_{metric}", "motif_footprint", "target_footprint"])
+                   f"best_{metric}", "motif_footprint", "target_footprint", "modulators"])
     write_tsv(_stage_file(cfg, stage, "scores.tsv"), out, cols)
     hits = sum(r["hit"] == "True" for r in out)
     source = "calibrated" if f"stage{stage}" in cfg["calibrated"] else "config"
@@ -171,6 +281,19 @@ def main(argv=None):
     p = sub.add_parser("score", help="parse AF3 outputs for a stage")
     p.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
     p.set_defaults(fn=cmd_score)
+    p = sub.add_parser("context-priors", help="stage 0: priors from shared condensates and partners")
+    p.add_argument("--min-score", type=float, default=2.0,
+                   help="lowest CD-CODE confidence (0-5) for a shared condensate to count")
+    p.add_argument("--out", help="output TSV (default: <workdir>/context_priors.tsv)")
+    p.set_defaults(fn=cmd_context_priors)
+    p = sub.add_parser("context-nucleic-acids",
+                       help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
+    p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is single-stranded)")
+    p.add_argument("--max-windows", type=int, default=3, help="PDB windows per protein and kind (RNA, DNA)")
+    p.add_argument("--min-len", type=int, default=8, help="shortest window kept (nt)")
+    p.add_argument("--rbns-repeats", type=int, default=4, help="copies of the top 5-mer in a probe")
+    p.add_argument("--out", help="output JSON (default: <workdir>/context_nucleic_acids.json)")
+    p.set_defaults(fn=cmd_context_nucleic_acids)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
     p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
     p.set_defaults(fn=cmd_bench_prepare)

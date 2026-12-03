@@ -1,0 +1,128 @@
+{
+ "_comment": "Liu et al. 2012 PLoS ONE 7:e30375, Table 1 (doi:10.1371/journal.pone.0030375). Receptor constructs as in the table: SMN aa 80-170, SND1 aa 650-910. Peptides as synthesised, numbered from their first residue; PIWIL1-R4 is PIWIL1 residues 2-17, so R4 is peptide residue 3.",
+ "proteins": {
+  "SMN1": {
+   "uniprot": "Q16637",
+   "context": false
+  },
+  "SND1": {
+   "uniprot": "Q7KZF4",
+   "context": false
+  },
+  "PIWIL1_R4_un": {
+   "sequence": "TGRARARARGRARGQE",
+   "idrs": "all",
+   "context": false
+  },
+  "PIWIL1_R4_me1": {
+   "sequence": "TGRARARARGRARGQE",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 3,
+     "type": "MMA"
+    }
+   ]
+  },
+  "PIWIL1_R4_me2a": {
+   "sequence": "TGRARARARGRARGQE",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 3,
+     "type": "ADMA"
+    }
+   ]
+  },
+  "PIWIL1_R4_me2s": {
+   "sequence": "TGRARARARGRARGQE",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 3,
+     "type": "SDMA"
+    }
+   ]
+  },
+  "SmD3_RSDMA": {
+   "sequence": "GGRGRGRG",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 5,
+     "type": "SDMA"
+    }
+   ]
+  },
+  "SmB165_SD": {
+   "sequence": "YPPGRGGPPP",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 5,
+     "type": "SDMA"
+    }
+   ]
+  },
+  "SmB214_SD": {
+   "sequence": "PPGMRPPPPG",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 5,
+     "type": "SDMA"
+    }
+   ]
+  },
+  "SmB221_SD": {
+   "sequence": "PPGMRGPPP",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 5,
+     "type": "SDMA"
+    }
+   ]
+  },
+  "H3R2_me1": {
+   "sequence": "ARTKQTARKSY",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 2,
+     "type": "MMA"
+    }
+   ]
+  },
+  "H3R2_me2a": {
+   "sequence": "ARTKQTARKSY",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 2,
+     "type": "ADMA"
+    }
+   ]
+  },
+  "H3R2_me2s": {
+   "sequence": "ARTKQTARKSY",
+   "idrs": "all",
+   "context": false,
+   "ptms": [
+    {
+     "pos": 2,
+     "type": "SDMA"
+    }
+   ]
+  }
+ }
+}

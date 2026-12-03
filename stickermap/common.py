@@ -24,11 +24,33 @@ DEFAULTS = {
                "include_self": False},
     "stage1": {"metric": "iptm", "threshold": 0.5, "ptm_states": ["unmod"]},
     "stage2": {"tile_len": 40, "tile_step": 20, "metric": "ipsae", "threshold": 0.3,
-               "min_msa_coverage": 0.5},
+               "min_msa_coverage": 0.5,
+               "tile_filter": "all",      # all | sites | dense
+               "tile_marks": [],          # marks counted by tile_filter: sites ([] = every mark)
+               "min_sites": 1,
+               "model_ptms": "readers",  # readers | all | none: which tiles get a modified twin
+               "na_tile_filter": "same"},  # same | evidence: tiles for protein x RNA/DNA pairs
     "stage3": {"metric": "ipsae", "threshold": 0.3, "site_overlap": 0.5,
                "max_sets_per_hub": 20},
     "score": {"contact_prob": 0.5, "pae_cutoff": 10.0},
     "benchmark": {"target_precision": 0.9, "min_per_class": 5},
+    "site_context": {
+        "tables": [],              # PTM site tables (PTM_Pipeline release schema)
+        "dense_regions": None,     # methyl-dense regions table (PTM_Pipeline clustering analysis)
+        "readers": None,           # reader catalogue TSV (see examples/readers.tsv)
+        "condensates": None,       # CD-CODE membership table with roles and confidence
+        "partners": None,          # protein partner table with string_score
+        "model_marks": ["methylarginine"],  # marks whose sites may be modelled explicitly
+        "rme2_default": "DA2",     # CCD for a dimethylarginine whose type is not known
+        "window": 5,               # residues either side of a footprint that count as modulators
+        "dense_max_q": 0.05,
+        # nucleic-acid context (PTM_Pipeline supporting tables)
+        "na_contacts": [],         # <mark>_nucleic_acid_contacts / _near_sites tables
+        "na_regions": None,        # nucleic_acid_regions table (PDB RNA/DNA-contacting stretches)
+        "rbns": None,              # rna_bind_n_seq table (ENCODE top 5-mers)
+        "rna_compartments": None,  # eclip_rna_compartments table
+        "rna_compartments_max_q": 0.05,
+    },
     "slurm": {
         "env": "slurm/env.sh",
         "msa": {"partition": "cpu", "cpus": 8, "mem": "64G", "time": "12:00:00",
@@ -51,9 +73,18 @@ def load_config(path: str | Path) -> dict:
     cfg = _merge(DEFAULTS, yaml.safe_load(path.read_text()) or {})
     root = path.parent
     cfg["root"] = str(root)
-    for key in ("workdir", "entities", "priors"):
+    for key in ("workdir", "entities"):
         if cfg.get(key):
             cfg[key] = str((root / cfg[key]).resolve())
+    priors = cfg.get("priors") or []
+    cfg["priors"] = [str((root / p).resolve()) for p in ([priors] if isinstance(priors, str) else priors)]
+    sc = cfg["site_context"]
+    for key in ("tables", "na_contacts"):
+        sc[key] = [str((root / p).resolve()) for p in sc.get(key) or []]
+    for key in ("dense_regions", "readers", "condensates", "partners", "na_regions", "rbns",
+                "rna_compartments"):
+        if sc.get(key):
+            sc[key] = str((root / sc[key]).resolve())
     cfg["slurm"]["env"] = str((root / cfg["slurm"]["env"]).resolve())
     apply_calibration(cfg)
     return cfg

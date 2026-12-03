@@ -79,6 +79,13 @@ Protein keys, all optional except a sequence source:
 | `ptms` | Explicit sites: `[{pos, type}]` | none |
 | `ptms_from_uniprot` | Regexes matched against UniProt "Modified residue" text | none |
 | `msa` | Run the data pipeline for this protein | true with `uniprot`, else false |
+| `context` | Attach site-context data (below) to this protein | true |
+| `model_context` | Model context sites of `site_context.model_marks` as residues | true unless `ptms`/`ptms_from_uniprot` given |
+| `reads` | Extra marks this protein reads, e.g. `["methylarginine"]` | none |
+
+RNA/DNA keys: `sequence`, `modifications`, `copies`, `msa`, and `origin` (the
+protein whose data a sequence came from; set by `context-nucleic-acids`). A
+top-level `include: [file, ...]` merges other entity files, relative to this one.
 
 PTM types are CCD codes or aliases (`pS pT pY ADMA SDMA MMA Cit Kac Kme1 Kme2
 Kme3 m6A Psi m5C`); see `stickermap/ptm.py` to add more. UniProt does not
@@ -89,8 +96,9 @@ so supply those with `ptms`. `copies` builds a homo-oligomer.
 
 | File | Content |
 |---|---|
-| `entities.json` | Resolved sequences, domains, IDRs, PTM sites, UniProt entry versions |
-| `stage1/scores.tsv` | Per pair: prior, selection, ipTM (top sample, mean and SD over samples), min PAE, ipSAE, footprints, hit |
+| `entities.json` | Resolved sequences, domains, IDRs, PTM sites, UniProt entry versions, site context |
+| `context.tsv` | Per protein: context sites by mark, modelled PTMs, dense regions, reader classes, condensates, sites with RNA/DNA evidence, PDB nucleic-acid regions, RBNS top 5-mers, eCLIP compartments |
+| `stage1/scores.tsv` | Per pair: prior, selection, ipTM (top sample, mean and SD over samples), min PAE, ipSAE, maximum contact probability, footprints, modulators, hit |
 | `stage2/scores.tsv` | Per tile or domain job, plus `delta_mod` (modified minus unmodified score) |
 | `stage2/motifs.tsv` | Overlapping hit tiles merged into motif regions with footprints |
 | `stage3/sites.tsv`, `valency.tsv` | Binding sites per entity; number of sites and contested sites |
@@ -104,6 +112,61 @@ TSV with columns `a  b  source  weight`. Weights from several sources combine
 as 1 - product(1 - w). With `stage0.mode: prior` the top pairs are run together
 with `random_n` randomly chosen other pairs; the `selection` column records
 which is which, so a later classifier can be evaluated on the unbiased set.
+
+## Site context: PTMs and nucleic acids as modulators
+
+A PTM does not have to be modelled to be useful. With `site_context` set, known
+sites are carried as location and presence: every scored interface in stages 1
+and 2 lists the sites inside or within `site_context.window` residues of its
+footprint (`modulators_x`, `modulators_y`, e.g. `R495me1/2,pS106`). A site with
+RNA/DNA evidence is tagged (`R46me2a[rna]`), since it may switch a protein-RNA
+contact as well as a protein-protein one. For a protein facing an RNA/DNA,
+`na_regions_x/_y` list the PDB nucleic-acid-contacting regions the footprint
+overlaps.
+
+The tables use the PTM_Pipeline release layout (columns are read from the
+header, so any table with the same columns works):
+
+```yaml
+site_context:
+  tables: [human_methylarginine_sites_v1.8.0.tsv, human_phosphorylation_sites_v1.8.0.tsv]
+  dense_regions: analyses/clustering/arg_methyl_multiscale_density_significant_regions.tsv
+  readers: examples/readers.tsv          # reader classes by gene or InterPro domain
+  condensates: cdcode_condensate_members.tsv
+  partners: supporting/protein_partners_v1.8.0.tsv
+  na_contacts: [supporting/methylarginine_nucleic_acid_contacts_v1.8.0.tsv,
+                supporting/methylarginine_nucleic_acid_near_sites_v1.8.0.tsv]
+  na_regions: supporting/nucleic_acid_regions_v1.8.0.tsv
+  rbns: supporting/rna_bind_n_seq_v1.8.0.tsv
+  rna_compartments: supporting/eclip_rna_compartments_v1.8.0.tsv
+```
+
+Sites are checked against the sequence stickermap uses (the table's MD5 when
+present, and the residue letter); mismatches are dropped with a warning.
+Methylarginine states map to CCD as Rme2s -> 2MR, Rme2a -> DA2, Rme1 -> NMM; a
+dimethylarginine of unknown type uses `site_context.rme2_default`. In
+PTM_Pipeline v1.8.0 only ~180 of 11,632 methylarginine sites carry an
+ADMA/SDMA call, so most dimethyl sites take the default. Ubiquitination and
+SUMOylation are annotation only.
+
+The context also narrows the funnel:
+
+| Option | Values | Effect |
+|---|---|---|
+| `stage2.tile_filter` | `all`, `sites`, `dense` | Tile only where sites (of `stage2.tile_marks`, at least `stage2.min_sites`) or methyl-dense regions are. `dense` falls back to `sites` for a protein with no dense region |
+| `stage2.model_ptms` | `readers`, `all`, `none` | Which tiles get a modified twin. `readers`: only when the partner reads a mark present in the tile, or the tile holds an explicit `ptms` site |
+| `stage2.na_tile_filter` | `same`, `evidence` | Protein x RNA/DNA pairs. `evidence`: tile only where the protein has PDB regions or sites with evidence for that nucleic-acid kind; falls back to `tile_filter` if it has none |
+
+Priors can be built from the context too: `context-priors` writes protein-protein
+rows from shared condensates (weight = CD-CODE confidence / 5) and the partner
+table, plus protein x RNA/DNA rows. `context-nucleic-acids` writes RNA/DNA
+entities from each protein's own data -- distinct PDB contact windows and the
+top RNA Bind-n-Seq 5-mer (with a shuffled same-composition control) -- into a
+JSON you add under `include:`. An entity built from a protein's own data gets a
+strong prior (0.9) with that protein; a protein with RNA/DNA evidence gets a
+weak prior (0.1-0.3) with every nucleic acid of that kind, so RBPs rank above
+non-RBPs without favouring one RNA. A PDB window records a contact in one
+structure, not a sequence preference.
 
 ## Benchmark: calibrating thresholds
 

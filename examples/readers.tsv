@@ -1,0 +1,22 @@
+# Reader catalogue, transcribed from Shechterlab/ptmcontext (sites/methylarginine.yaml,
+# sites/methyllysine.yaml, sites/phospho.yaml: partner classes with role reader or anti-reader).
+# A protein matches a class by gene symbol or by any listed InterPro entry. Domain-only matches
+# (InterPro) are putative: many Tudor proteins read methyllysine, not methylarginine.
+class	role	mark	reads	genes	interpro	pmid
+reader_tudor	reader	methylarginine	sDMA (SMN, SPF30, SND1); aDMA and sDMA (TDRD3)	SMN1;SMN2;SMNDC1;TDRD3;SND1		22363433
+tudor_other	reader	methylarginine	Tudor domain without a curated methylarginine reading; mostly methyllysine		IPR002999	37013969
+reader_spindlin	reader	methylarginine	aDMA (H3R8me2a)	SPIN1		24589551
+reader_wdr5	reader	methylarginine	sDMA (H3R2me2s)	WDR5		22231400
+reader_sart3	reader	methylarginine	sDMA on GAR motifs	SART3		38985674
+antireader_uhrf1	anti-reader	methylarginine	unmodified H3R2; blocked by methylation	UHRF1		21777816
+reader_chromo	reader	methyllysine	mostly Kme2 and Kme3 on histone tails		IPR000953	
+reader_tudor_kme	reader	methyllysine	Kme and Rme, by protein		IPR002999	
+reader_mbt	reader	methyllysine	Kme1 and Kme2		IPR004092	
+reader_pwwp	reader	methyllysine	mostly H3K36me3 and H3K79me		IPR000313	
+reader_phd	reader	methyllysine	mostly Kme3 on H3K4, and unmodified H3K4		IPR001965;IPR019787	
+reader_1433	reader	phosphorylation	pS or pT in R-S-x-pS-x-P and R-x-Y/F-x-pS-x-P		IPR000308	
+reader_sh2	reader	phosphorylation	pY in its sequence context		IPR000980	
+reader_fha	reader	phosphorylation	pT (pT-x-x-D)		IPR000253	
+reader_ww	reader	phosphorylation	some bind pS-Pro or pT-Pro (Pin1)		IPR001202	
+reader_brct	reader	phosphorylation	pS (pS-x-x-F) in some		IPR001357	
+reader_polo	reader	phosphorylation	pS or pT (S-pS/pT-P)		IPR000959	

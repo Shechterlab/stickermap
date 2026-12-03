@@ -6,7 +6,13 @@ Benchmark file (TSV; lines starting with '#' are ignored):
     positive  2      g1     SMN1:81-161:unmod;SNRPD3:88-126:mod      ...
     decoy     2      g1     SMN1:81-161:unmod;SNRPD3:88-126:unmod    ...
 
-label  positive | decoy
+Optional columns for an affinity ladder:
+
+    kd_um   measured Kd in micromolar: a number ("34", "97±3"), a lower bound
+            (">300"), or "NB" for no detectable binding
+    series  rows compared with each other (e.g. one receptor); defaults to group
+
+label  positive | decoy, or empty on a row that has kd_um
 stage  1 or 2: which stage's threshold this row calibrates. Use the construct
        style of that stage (screen constructs for 1, tile/domain for 2).
 group  optional; rows sharing a group are a matched set (one positive and
@@ -22,10 +28,24 @@ from pathlib import Path
 import numpy as np
 
 from .common import Unit
+from .entities import unit_sequence
 from .score import Prediction
 
-METRICS = ("iptm", "iptm_mean", "ipsae", "pae_min")
-BENCH_COLS = ["job", "units", "label", "stage", "group", "note"]
+METRICS = ("iptm", "iptm_mean", "ipsae", "pae_min", "contact_max")
+LOWER_IS_BETTER = {"pae_min"}
+BENCH_COLS = ["job", "units", "label", "stage", "group", "series", "kd_um", "note"]
+
+
+def parse_kd(text: str) -> tuple[float, bool] | None:
+    """(value in uM, censored). Censored means the true Kd is above the value."""
+    t = (text or "").strip().replace(" ", "")
+    if not t:
+        return None
+    if t.upper() == "NB":
+        return float("inf"), True
+    if t.startswith(">"):
+        return float(t[1:].split("(")[0]), True
+    return float(t.split("±")[0].split("+")[0].split("(")[0]), False
 
 
 def read_benchmark(path: str, entities: dict) -> list[dict]:
@@ -34,8 +54,13 @@ def read_benchmark(path: str, entities: dict) -> list[dict]:
     out, problems = {}, []
     for n, row in enumerate(rows, 2):
         label = (row.get("label") or "").strip().lower()
-        if label not in ("positive", "decoy"):
-            problems.append(f"row {n}: label must be 'positive' or 'decoy'")
+        try:
+            kd = parse_kd(row.get("kd_um", ""))
+        except ValueError:
+            problems.append(f"row {n}: cannot read kd_um '{row.get('kd_um')}'")
+            continue
+        if label not in ("positive", "decoy") and not (label == "" and kd):
+            problems.append(f"row {n}: label must be 'positive' or 'decoy' (or empty with kd_um)")
             continue
         try:
             units = [Unit.parse(u.strip()) for u in row["units"].split(";")]
@@ -62,13 +87,16 @@ def read_benchmark(path: str, entities: dict) -> list[dict]:
             problems.append(f"row {n}: same job labelled both positive and decoy ({job})")
         out[job] = {"job": job, "units": ";".join(map(str, units)), "label": label,
                     "stage": str(int(row.get("stage") or 2)), "group": row.get("group") or "",
-                    "note": row.get("note") or ""}
+                    "series": row.get("series") or row.get("group") or "",
+                    "kd_um": (row.get("kd_um") or "").strip(), "note": row.get("note") or ""}
     if problems:
         raise SystemExit("Benchmark file problems:\n  " + "\n  ".join(problems))
     return list(out.values())
 
 
-def score_rows(cfg: dict, combos: list[dict]) -> tuple[list[dict], int]:
+def score_rows(cfg: dict, combos: list[dict], entities: dict | None = None) -> tuple[list[dict], int]:
+    """Score benchmark jobs. ``mod_tokens`` is the number of tokens added by
+    modified residues (tokens minus residues), used to match pairs by chemistry."""
     out_dir = Path(cfg["workdir"]) / "benchmark" / "outputs"
     rows, missing = [], 0
     for combo in combos:
@@ -78,7 +106,11 @@ def score_rows(cfg: dict, combos: list[dict]) -> tuple[list[dict], int]:
         except FileNotFoundError:
             missing += 1
             continue
-        rows.append({**combo, **pred.pair(0, 1)})
+        row = {**combo, **pred.pair(0, 1)}
+        if entities is not None:
+            residues = sum(len(unit_sequence(u, entities[u.entity])) * u.copies for u in units)
+            row["mod_tokens"] = row["tokens"] - residues
+        rows.append(row)
     return rows, missing
 
 
@@ -118,7 +150,7 @@ def matched_win_rate(rows: list[dict], metric: str, sign: float) -> tuple[float 
     """Share of matched groups whose positive outscores every decoy in the group."""
     groups: dict[str, dict[str, list[float]]] = {}
     for r in rows:
-        if r["group"]:
+        if r["group"] and r.get(metric, "") != "":
             groups.setdefault(r["group"], {"positive": [], "decoy": []})[r["label"]].append(
                 sign * float(r[metric]))
     usable = [g for g in groups.values() if g["positive"] and g["decoy"]]
@@ -132,12 +164,13 @@ def evaluate(cfg: dict, rows: list[dict]) -> tuple[list[dict], list[dict], dict]
     """Returns (summary rows, curve rows, calibration for the configured metrics)."""
     bm = cfg["benchmark"]
     summary, curves, calibration = [], [], {}
-    for stage in sorted({r["stage"] for r in rows}):
-        sub = [r for r in rows if r["stage"] == stage]
+    labelled = [r for r in rows if r["label"] in ("positive", "decoy")]
+    for stage in sorted({r["stage"] for r in labelled}):
+        sub = [r for r in labelled if r["stage"] == stage]
         for metric in METRICS:
-            sign = -1.0 if metric == "pae_min" else 1.0
+            sign = -1.0 if metric in LOWER_IS_BETTER else 1.0
             vals = {lab: np.array([sign * float(r[metric]) for r in sub
-                                   if r["label"] == lab and r[metric] != ""])
+                                   if r["label"] == lab and r.get(metric, "") != ""])
                     for lab in ("positive", "decoy")}
             pos, neg = vals["positive"], vals["decoy"]
             row = {"stage": stage, "metric": metric, "n_positive": len(pos), "n_decoy": len(neg)}
@@ -179,3 +212,100 @@ SUMMARY_COLS = ["stage", "metric", "n_positive", "n_decoy", "auroc", "average_pr
                 "matched_win_rate", "n_matched_groups", "threshold", "precision", "recall",
                 "fpr", "usable"]
 CURVE_COLS = ["stage", "metric", "threshold", "precision", "recall", "fpr", "tp", "fp"]
+
+
+# ---- affinity ladder -----------------------------------------------------------
+
+def tighter(a: tuple[float, bool], b: tuple[float, bool]) -> bool:
+    """True when Kd a is known to be lower than Kd b (b may be censored)."""
+    (va, ca), (vb, cb) = a, b
+    if ca:
+        return False  # an upper-unknown Kd is never known to be the tighter one
+    return va < vb or (cb and va <= vb)
+
+
+def concordance(scores: list[float], kds: list[tuple[float, bool]],
+                matched: list | None = None) -> tuple[float | None, int]:
+    """Concordance index with censored Kds: of the pairs whose order is known,
+    the share where the tighter binder scores higher (ties count half).
+    With ``matched``, only pairs with equal matched values are counted."""
+    good = comparable = 0.0
+    for i in range(len(kds)):
+        for j in range(len(kds)):
+            if matched is not None and matched[i] != matched[j]:
+                continue
+            if i != j and tighter(kds[i], kds[j]):
+                comparable += 1
+                good += 1.0 if scores[i] > scores[j] else 0.5 if scores[i] == scores[j] else 0.0
+    return (good / comparable if comparable else None), int(comparable)
+
+
+def spearman(x: list[float], y: list[float]) -> float | None:
+    if len(x) < 3:
+        return None
+    rank = lambda v: np.argsort(np.argsort(v, kind="stable"), kind="stable").astype(float)  # noqa: E731
+    rx, ry = rank(np.asarray(x)), rank(np.asarray(y))
+    if rx.std() == 0 or ry.std() == 0:
+        return None
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+LADDER_COLS = ["series", "metric", "n_rows", "n_measured", "comparable_pairs", "c_index",
+               "mod_matched_pairs", "c_index_mod_matched", "spearman_measured",
+               "expected_order", "predicted_order"]
+
+
+def ladder(rows: list[dict]) -> list[dict]:
+    """Per series and metric: does the score order follow the measured Kd order?
+
+    c_index uses every pair whose affinity order is known, censored Kds
+    included. c_index_mod_matched counts only pairs whose modified residues add
+    the same number of tokens (same chemistry, different sequence), which
+    removes the token-count confound between modification states.
+    spearman_measured correlates score with -log10(Kd) over rows with a
+    measured (uncensored) Kd only. A series 'ALL' pools the within-series pairs.
+    """
+    with_kd = [r for r in rows if r.get("kd_um")]
+    series = sorted({r["series"] for r in with_kd})
+    out = []
+    for metric in METRICS:
+        sign = -1.0 if metric in LOWER_IS_BETTER else 1.0
+        pooled_good = pooled_n = pooled_mg = pooled_mn = 0.0
+        for name in series:
+            sub = [r for r in with_kd if r["series"] == name and r.get(metric, "") != ""]
+            kds = [parse_kd(r["kd_um"]) for r in sub]
+            scores = [sign * float(r[metric]) for r in sub]
+            c, n = concordance(scores, kds)
+            matched = [r.get("mod_tokens") for r in sub]
+            cm, nm = (concordance(scores, kds, matched) if all(m != "" and m is not None
+                                                               for m in matched) else (None, 0))
+            measured = [(s, k[0]) for s, k in zip(scores, kds) if not k[1]]
+            rho = spearman([m[0] for m in measured], [-np.log10(m[1]) for m in measured])
+            name_of = lambda r: r["note"] or r["units"].split(";")[-1]  # noqa: E731
+            expected = sorted(range(len(sub)), key=lambda i: kds[i][0])
+            predicted = sorted(range(len(sub)), key=lambda i: -scores[i])
+            out.append({"series": name, "metric": metric, "n_rows": len(sub),
+                        "n_measured": len(measured), "comparable_pairs": n,
+                        "c_index": "" if c is None else round(c, 3),
+                        "mod_matched_pairs": nm,
+                        "c_index_mod_matched": "" if cm is None else round(cm, 3),
+                        "spearman_measured": "" if rho is None else round(rho, 3),
+                        "expected_order": " > ".join(name_of(sub[i]) for i in expected),
+                        "predicted_order": " > ".join(name_of(sub[i]) for i in predicted)})
+            if c is not None:
+                pooled_good += c * n
+                pooled_n += n
+            if cm is not None:
+                pooled_mg += cm * nm
+                pooled_mn += nm
+        if len(series) > 1:
+            out.append({"series": "ALL", "metric": metric,
+                        "n_rows": sum(r["n_rows"] for r in out if r["metric"] == metric),
+                        "n_measured": sum(r["n_measured"] for r in out if r["metric"] == metric),
+                        "comparable_pairs": int(pooled_n),
+                        "c_index": round(pooled_good / pooled_n, 3) if pooled_n else "",
+                        "mod_matched_pairs": int(pooled_mn),
+                        "c_index_mod_matched": round(pooled_mg / pooled_mn, 3) if pooled_mn else "",
+                        "spearman_measured": "", "expected_order": "", "predicted_order": ""})
+    return out
+

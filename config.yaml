@@ -25,9 +25,35 @@ stage0:
 # Thresholds below are PLACEHOLDERS. Set them from your own positive/decoy
 # benchmark run through this same pipeline. metric: iptm | ipsae | pae_min
 stage1: {metric: iptm, threshold: 0.5, ptm_states: [unmod]}   # add "mod" to also run modified
-stage2: {metric: ipsae, threshold: 0.3, tile_len: 40, tile_step: 20, min_msa_coverage: 0.5}
+stage2:
+  metric: ipsae
+  threshold: 0.3
+  tile_len: 40
+  tile_step: 20
+  min_msa_coverage: 0.5
+  tile_filter: all                   # all | sites | dense (needs site_context)
+  tile_marks: []                     # marks that count for tile_filter: sites (empty = any)
+  min_sites: 1
+  model_ptms: readers                # readers | all | none: which tiles get a modified twin
+  na_tile_filter: same               # same | evidence: tiles for protein x RNA/DNA pairs
 stage3: {metric: ipsae, threshold: 0.3, site_overlap: 0.5, max_sets_per_hub: 20}
 score:  {contact_prob: 0.5, pae_cutoff: 10.0}
+
+# Optional. Carry known PTM and nucleic-acid sites as modulators, gate the
+# funnel, and build priors. See README "Site context". All paths relative here.
+# site_context:
+#   tables: []                       # PTM site tables (PTM_Pipeline release schema)
+#   dense_regions: null              # methyl-dense regions table
+#   readers: examples/readers.tsv    # reader classes by gene or InterPro domain
+#   condensates: null                # CD-CODE membership (uniprot, condensate, role, confidence)
+#   partners: null                   # protein partner table with string_score
+#   na_contacts: []                  # <mark>_nucleic_acid_contacts / _near_sites tables
+#   na_regions: null                 # nucleic_acid_regions table
+#   rbns: null                       # rna_bind_n_seq table
+#   rna_compartments: null           # eclip_rna_compartments table
+#   model_marks: [methylarginine]    # marks whose sites may be modelled as residues
+#   rme2_default: DA2                # CCD for a dimethylarginine of unknown type
+#   window: 5                        # residues either side of a footprint counted as modulators
 benchmark:
   target_precision: 0.9               # threshold = most permissive cutoff reaching this
   min_per_class: 5                    # positives and decoys needed before a threshold is usable

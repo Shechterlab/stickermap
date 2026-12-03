@@ -134,7 +134,8 @@ def test_end_to_end_offline(tmp_path):
     client = rand(30) + "GRGRGRGRGR" + rand(50)
     (tmp_path / "entities.json").write_text(json.dumps({
         "proteins": {
-            "READER": {"sequence": reader, "domains": {"cage": [1, 60]}, "idrs": []},
+            "READER": {"sequence": reader, "domains": {"cage": [1, 60]}, "idrs": [],
+                       "reads": ["methylarginine"]},
             "CLIENT": {"sequence": client, "idrs": [[1, 90]],
                        "ptms": [{"pos": 32, "type": "SDMA"}, {"pos": 34, "type": "SDMA"}]},
             "OLIGO": {"sequence": rand(50), "idrs": [],

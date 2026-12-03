@@ -1,0 +1,8 @@
+# Methylarginine Kd-ladder benchmark (Liu et al. 2012). 22 two-chain jobs, each
+# well under 512 tokens; 5 seeds x 5 diffusion samples per job.
+workdir: work
+entities: entities.json
+af3:
+  seeds: [1, 2, 3, 4, 5]
+slurm:
+  env: ../../slurm/env.sh       # edit for your cluster

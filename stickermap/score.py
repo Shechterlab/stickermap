@@ -3,6 +3,9 @@
 Metrics per unit pair (X, Y):
   iptm     chain_pair_iptm from the top-ranked sample (best copy pair)
   pae_min  lowest chain_pair_pae_min in either direction
+  contact_max  highest contact probability between the two units; it does not
+           depend on token count, unlike ipTM (AF3 clamps pTM below 0.05 for
+           chains under 20 tokens, and a modified residue is one token per atom)
   ipsae    ipSAE (d0res variant, Dunbrack 2025) re-implemented at token level
            from the PAE matrix; max over both directions. Cross-check against
            the DunbrackLab/IPSAE script before publishing numbers.
@@ -17,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .assemble import chain_ids
-from .common import NA_KINDS, Unit, ranges_str, read_json
+from .common import NA_KINDS, Unit, parse_ranges, ranges_str, read_json
 
 STANDARD = set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL "
                "A C G U DA DC DG DT UNK N DN".split())
@@ -120,6 +123,8 @@ class Prediction:
             "iptm_sd": round(statistics.pstdev(per_sample), 3) if per_sample else "",
             "n_samples": len(per_sample),
             "pae_min": round(self._best(self.summary, "chain_pair_pae_min", i, j, min), 2),
+            "contact_max": round(float(self.contacts[np.ix_(mi, mj)].max()), 3),
+            "tokens": int(len(self.tok_chain)),
             "ipsae": round(max(ipsae(self.pae, mi, mj, cut, nucleic),
                                ipsae(self.pae, mj, mi, cut, nucleic)), 3),
             "footprint_x": ranges_str(self.footprint(i, j)),
@@ -133,7 +138,8 @@ def passes(row: dict, metric: str, threshold: float) -> bool:
     return value <= threshold if metric == "pae_min" else value >= threshold
 
 
-PAIR_COLS = ["iptm", "iptm_mean", "iptm_sd", "n_samples", "pae_min", "ipsae", "ranking_score",
+PAIR_COLS = ["iptm", "iptm_mean", "iptm_sd", "n_samples", "pae_min", "ipsae", "contact_max",
+             "tokens", "ranking_score",
              "has_clash", "footprint_x", "footprint_y", "hit"]
 
 
@@ -194,3 +200,49 @@ def call_motifs(rows: list[dict], metric: str) -> list[dict]:
                 "motif_footprint": best["footprint_x"], "target_footprint": best["footprint_y"]})
             cluster = [r] if r is not None else []
     return motifs
+
+
+# ---- putative PTM modulators -------------------------------------------------
+
+MOD_COLS = ["sites_x", "sites_y", "modulators_x", "modulators_y", "n_modulators",
+            "na_regions_x", "na_regions_y"]
+
+
+def annotate_modulators(rows: list[dict], entities: dict, window: int) -> None:
+    """Add context PTM sites to each scored pair, without modelling them.
+
+    sites_x / sites_y   context sites inside each unit (tiles and domains only;
+                        counts for full-length constructs)
+    modulators_x / _y   context sites within ``window`` residues of the unit's
+                        footprint: putative modulators of this interface; a
+                        site with RNA/DNA evidence is tagged, e.g. R46me2a[rna]
+    na_regions_x / _y   for a protein facing an RNA/DNA: PDB nucleic-acid-contacting
+                        regions the footprint overlaps (support for the interface)
+    """
+    from .sitecontext import label, na_kind, sites_near
+
+    def tag(s):
+        k = na_kind(s)
+        return f"{label(s)}[{k}]" if k else label(s)
+    for r in rows:
+        units = [Unit.parse(u) for u in r["units"].split(";")]
+        n_mod = 0
+        kinds = [u.kind for u in units]
+        for side, unit in zip("xy", units):
+            ent = entities.get(unit.entity, {})
+            other = kinds[1] if side == "x" else kinds[0]
+            fp = parse_ranges(r.get(f"footprint_{side}", ""))
+            regs = [g for g in ent.get("na_regions", []) if g["na"] == other
+                    and any(g["start"] - window <= p <= g["end"] + window for p in fp)]
+            r[f"na_regions_{side}"] = ",".join(f"{g['start']}-{g['end']}" for g in regs)
+            if unit.kind != "protein" or not ent.get("context_sites"):
+                r[f"sites_{side}"] = r[f"modulators_{side}"] = ""
+                continue
+            inside = sites_near(ent, set(), 0, unit.start, unit.end)
+            full = unit.start == 1 and unit.end == len(ent["sequence"])
+            r[f"sites_{side}"] = str(len(inside)) if full else ",".join(map(tag, inside))
+            near = [s for s in sites_near(ent, fp, window) if unit.start <= s["pos"] <= unit.end]
+            r[f"modulators_{side}"] = ",".join(map(tag, near))
+            n_mod += len(near)
+        r["n_modulators"] = n_mod
+

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import ptm
+from . import ptm, sitecontext
 from .common import NA_KINDS, NAME_RE, Unit, read_json, workdir
 
 UNIPROT_URL = "https://rest.uniprot.org/uniprotkb/{acc}.json"
@@ -111,10 +111,64 @@ def resolve_protein(name: str, spec: dict, cfg: dict, cache: Path) -> dict:
 
     # MSA: on by default for UniProt entries, off for custom/repeat sequences.
     msa = bool(spec.get("msa", bool(spec.get("uniprot"))))
+    genes = record.get("genes") or [{}]
+    explicit = bool(spec.get("ptms") or spec.get("ptms_from_uniprot"))
     return {"kind": "protein", "uniprot": spec.get("uniprot"), "sequence": seq, "msa": msa,
             "uniprot_version": record.get("entryAudit", {}).get("entryVersion"),
+            "gene": spec.get("gene") or genes[0].get("geneName", {}).get("value"),
+            "interpro": sorted({x["id"] for x in record.get("uniProtKBCrossReferences", [])
+                                if x.get("database") == "InterPro"}),
             "screen": _construct(spec.get("screen") or [1, n]), "domains": domains,
-            "idrs": idrs, "ptms": [sites[k] for k in sorted(sites)]}
+            "idrs": idrs, "ptms": [sites[k] for k in sorted(sites)],
+            # context sites: carried as annotation; modelled only when model_context is on
+            "use_context": bool(spec.get("context", True)),
+            "reads": list(spec.get("reads", [])),  # marks this protein is declared to read
+            "model_context": bool(spec.get("model_context", not explicit))}
+
+
+def attach_context(cfg: dict, ents: dict) -> None:
+    """Add PTM context sites, dense regions, reader classes and condensates to proteins."""
+    sc = cfg["site_context"]
+    proteins = {n: e for n, e in ents.items() if e["kind"] == "protein"}
+    accs = {e["uniprot"] for e in proteins.values() if e.get("uniprot") and e["use_context"]}
+    sites = sitecontext.load_sites(sc["tables"], accs) if sc["tables"] else {}
+    dense = sitecontext.load_dense_regions(sc["dense_regions"], accs, sc["dense_max_q"])
+    readers = sitecontext.load_readers(sc["readers"])
+    conds = sitecontext.load_condensates(sc["condensates"], accs)
+    contacts = sitecontext.load_na_contacts(sc["na_contacts"], accs)
+    na_regions = sitecontext.load_na_regions(sc["na_regions"], accs)
+    rbns = sitecontext.load_rbns(sc["rbns"], accs)
+    comps = sitecontext.load_rna_compartments(sc["rna_compartments"], accs, sc["rna_compartments_max_q"])
+    warn = lambda msg: print(msg, file=sys.stderr)  # noqa: E731
+    for name, ent in proteins.items():
+        acc = ent.get("uniprot") if ent["use_context"] else None
+        found = sitecontext.check_sites(sites.get(acc, []), ent["sequence"], name, warn) if acc else []
+        if acc:
+            sitecontext.merge_na_contacts(found, contacts.get(acc, {}))
+        ent["context_sites"] = sorted(found, key=lambda x: (x["pos"], x["mark"]))
+        ent["dense_regions"] = dense.get(acc, []) if acc else []
+        ent["na_regions"] = [r for r in na_regions.get(acc, []) if r["end"] <= len(ent["sequence"])] \
+            if acc else []
+        ent["rbns"] = rbns.get(acc) if acc else None
+        ent["rna_compartments"] = comps.get(acc, []) if acc else []
+        ent["condensates"] = conds.get(acc, []) if acc else []
+        ent["reader_of"] = (sitecontext.reader_classes(ent.get("gene"), ent.get("interpro", []),
+                                                       readers) if ent["use_context"] else [])
+        ent["reader_of"] += [{"class": "declared", "role": "reader", "mark": m, "reads": "",
+                              "basis": "config"} for m in ent.get("reads", [])]
+        if not ent["model_context"]:
+            continue
+        have = {p["pos"] for p in ent["ptms"]}
+        for site in ent["context_sites"]:
+            if site["mark"] not in sc["model_marks"] or site["pos"] in have:
+                continue
+            code = sitecontext.site_ccd(site, sc["rme2_default"])
+            if code is None:
+                continue
+            ent["ptms"].append({"pos": site["pos"], "ccd": code,
+                                "source": f"context: {sitecontext.label(site)}"})
+            have.add(site["pos"])
+        ent["ptms"].sort(key=lambda x: x["pos"])
 
 
 def resolve_na(name: str, spec: dict, kind: str) -> dict:
@@ -126,11 +180,32 @@ def resolve_na(name: str, spec: dict, kind: str) -> dict:
         ptm.check_parent(code, seq[item["pos"] - 1], f"{name} base {item['pos']}")
         mods.append({"pos": item["pos"], "ccd": code})
     return {"kind": kind, "sequence": seq, "modifications": mods,
-            "copies": int(spec.get("copies", 1)), "msa": bool(spec.get("msa", False))}
+            "copies": int(spec.get("copies", 1)), "msa": bool(spec.get("msa", False)),
+            # protein whose data this RNA/DNA came from (context-nucleic-acids), if any
+            "origin": spec.get("origin", ""), "origin_detail": spec.get("origin_detail", "")}
+
+
+def _load_spec(path: Path, seen: set | None = None) -> dict:
+    """Entities file plus any files it lists under ``include`` (relative to it)."""
+    seen = seen if seen is not None else set()
+    spec = yaml.safe_load(path.read_text()) or {}
+    for inc in spec.pop("include", []) or []:
+        sub = (path.parent / inc).resolve()
+        if sub in seen:
+            continue
+        seen.add(sub)
+        for key, block in _load_spec(sub, seen).items():
+            for name, item in (block or {}).items():
+                if not spec.get(key):
+                    spec[key] = {}
+                if name in spec[key]:
+                    raise ValueError(f"Duplicate entity name '{name}' (from {sub.name}).")
+                spec[key][name] = item
+    return spec
 
 
 def resolve(cfg: dict) -> dict:
-    spec = yaml.safe_load(Path(cfg["entities"]).read_text())
+    spec = _load_spec(Path(cfg["entities"]))
     cache = workdir(cfg, "uniprot")
     out: dict[str, dict] = {}
     for name, p in (spec.get("proteins") or {}).items():
@@ -140,6 +215,7 @@ def resolve(cfg: dict) -> dict:
             if name in out:
                 raise ValueError(f"Duplicate entity name '{name}'.")
             out[name] = resolve_na(name, r, kind)
+    attach_context(cfg, out)
     first: dict[tuple, str] = {}
     for name, ent in out.items():  # identical sequences (PTM variants) share one MSA
         ent["msa_source"] = first.setdefault((ent["kind"], ent["sequence"]), name)
