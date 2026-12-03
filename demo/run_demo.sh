@@ -18,4 +18,4 @@ $S assemble --stage 3;  ../tools/run_local.sh work stage3
 $S score --stage 3
 $S bench-prepare --file benchmark.tsv;  ../tools/run_local.sh work benchmark
 $S bench-score          # add --apply to use calibrated thresholds (needs a real benchmark)
-$S submit --step s1     # prints the sbatch command a cluster run would use
+$S submit --step s1     # prints the submission (site: mock = local; site: einstein = sbatch)

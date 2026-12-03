@@ -1,0 +1,18 @@
+# PBS Pro, through the template scheduler. UNTESTED starting point: check queue
+# names, resource syntax and array limits (-J needs at least 2 subjobs) locally.
+cluster:
+  scheduler: template
+  env: ../generic.sh
+  template:
+    msa: >-
+      qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb
+      -l walltime={time} -o {logs} -j oe
+      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir}
+      {script}
+    infer: >-
+      qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb:ngpus={gpus}
+      -l walltime={time} -o {logs} -j oe
+      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir}
+      {script}
+  msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
+  infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

@@ -1,0 +1,7 @@
+# Albert Einstein College of Medicine HPC (Slurm). Confirm the partition names,
+# GPU request and limits with Research Computing, then edit or override here.
+cluster:
+  scheduler: slurm
+  env: einstein.sh
+  msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
+  infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

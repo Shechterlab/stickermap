@@ -1,0 +1,15 @@
+# IBM LSF, through the template scheduler. UNTESTED starting point: memory units
+# follow LSF_UNIT_FOR_LIMITS at your site; check the -gpu syntax locally.
+cluster:
+  scheduler: template
+  env: ../generic.sh
+  template:
+    msa: >-
+      bsub -J "{name}[1-{n}]%{max_parallel}" -q {queue} -n {cpus} -R "rusage[mem={mem_gb}G]"
+      -W {time_hm} -o {logs}/%J_%I.out -env "all,AF3_ENV={env}" bash {script} {tasks} {mode} {outdir}
+    infer: >-
+      bsub -J "{name}[1-{n}]%{max_parallel}" -q {queue} -n {cpus} -R "rusage[mem={mem_gb}G]"
+      -gpu "num={gpus}" -W {time_hm} -o {logs}/%J_%I.out -env "all,AF3_ENV={env}"
+      bash {script} {tasks} {mode} {outdir}
+  msa:   {queue: normal, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
+  infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

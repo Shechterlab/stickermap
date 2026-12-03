@@ -1,0 +1,6 @@
+# Generic Slurm cluster. Partition names are placeholders: set them in your config.
+cluster:
+  scheduler: slurm
+  env: generic.sh
+  msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
+  infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

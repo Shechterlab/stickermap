@@ -1,0 +1,4 @@
+# Dry runs on one machine with the mock predictor.
+cluster:
+  scheduler: local
+  env: mock.sh

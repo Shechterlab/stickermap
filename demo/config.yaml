@@ -5,5 +5,4 @@ priors: priors.tsv
 af3:
   seeds: [1]
   jobs_per_task: 10
-slurm:
-  env: ../slurm/env_mock.sh
+site: mock                # local scheduler + mock predictor

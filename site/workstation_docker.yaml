@@ -1,0 +1,4 @@
+# Runs tasks one after another on this machine; no scheduler.
+cluster:
+  scheduler: local
+  env: workstation_docker.sh

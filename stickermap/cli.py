@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
-from . import assemble, benchmark, combos, entities, score, sitecontext, sites
+from . import assemble, benchmark, combos, entities, scheduler, score, sitecontext, sites
 from .common import load_config, parse_ranges, read_tsv, workdir, write_tsv
 
 
@@ -126,29 +126,51 @@ def cmd_controls(cfg, args):
           "entities against the same partners and compare scores to the real tile.")
 
 
-# Shell checks run after sourcing the env file. Each prints CHECK|name|status|detail.
-# Variable names cover both slurm/env.sh and slurm/env_einstein.sh; unset ones are skipped.
+# Shell checks run after sourcing the site file. Each prints CHECK|name|status|detail.
+# Site files use the variables documented in site/af3_run.sh.
 _PREFLIGHT_SH = r"""
 set +e
-source "$1" >/dev/null 2>&1; rc=$?
-[ $rc -eq 0 ] && echo "CHECK|env_sources|ok|$1" || echo "CHECK|env_sources|fail|$1 (exit $rc)"
+err=$( (source "$1") 2>&1 >/dev/null ); rc=$?   # a subshell: ${VAR:?} in the site file cannot kill us
+if [ $rc -ne 0 ]; then
+  echo "CHECK|env_sources|fail|$1 (exit $rc): $(echo "$err" | tail -1)"; exit 0
+fi
+source "$1" >/dev/null 2>&1
+echo "CHECK|env_sources|ok|$1"
 [ "$(type -t af3_run)" = function ] && echo "CHECK|af3_run_defined|ok|" \
-  || echo "CHECK|af3_run_defined|fail|af3_run is not defined by the env file"
-img="${AF3_IMAGE:-${AF3_SIF:-}}"
-if [ -n "$img" ]; then
-  [ -r "$img" ] && echo "CHECK|image_readable|ok|$img" || echo "CHECK|image_readable|fail|$img"
-fi
-mdl="${AF3_MODEL_DIR:-${AF3_MODELS:-}}"
-if [ -n "$mdl" ]; then
-  if [ -r "$mdl/af3.bin" ]; then echo "CHECK|weights_readable|ok|$mdl/af3.bin"
-  elif [ -r "$mdl/af3.bin.zst" ]; then
-    echo "CHECK|weights_readable|fail|only af3.bin.zst in $mdl: decompress with 'zstd -d af3.bin.zst'"
-  elif [ -e "$mdl/af3.bin" ]; then
-    echo "CHECK|weights_readable|fail|$mdl/af3.bin exists but is not readable: set AF3_MODEL_DIR to your own copy"
-  else echo "CHECK|weights_readable|fail|no af3.bin in $mdl"; fi
-fi
-db="${AF3_DATABASES:-${AF3_DB:-}}"
-if [ -n "$db" ]; then
+  || echo "CHECK|af3_run_defined|fail|af3_run is not defined by the site file"
+rt="${AF3_RUNTIME:-singularity}"
+echo "RUNTIME|$rt"
+case "$rt" in
+  mock) echo "CHECK|runtime|ok|mock predictor (scores mean nothing)" ;;
+  singularity|apptainer|docker)
+    command -v "$rt" >/dev/null 2>&1 && echo "CHECK|runtime|ok|$rt $(command -v "$rt")" \
+      || echo "CHECK|runtime|warn|$rt not on PATH here (fine if compute nodes have it)" ;;
+  native) [ -n "${AF3_ENTRY:-}" ] && echo "CHECK|runtime|ok|native: $AF3_ENTRY" \
+      || echo "CHECK|runtime|fail|AF3_RUNTIME=native needs AF3_ENTRY" ;;
+  *) echo "CHECK|runtime|fail|unknown AF3_RUNTIME '$rt'" ;;
+esac
+[ "$rt" = mock ] && exit 0
+case "$rt" in
+  singularity|apptainer)
+    if [ -z "${AF3_SIF:-}" ]; then echo "CHECK|image_readable|fail|AF3_SIF not set"
+    elif [ -r "$AF3_SIF" ]; then echo "CHECK|image_readable|ok|$AF3_SIF"
+    else echo "CHECK|image_readable|fail|$AF3_SIF"; fi ;;
+  docker)
+    if [ -z "${AF3_DOCKER_IMAGE:-}" ]; then echo "CHECK|image_readable|fail|AF3_DOCKER_IMAGE not set"
+    elif docker image inspect "$AF3_DOCKER_IMAGE" >/dev/null 2>&1; then echo "CHECK|image_readable|ok|$AF3_DOCKER_IMAGE"
+    else echo "CHECK|image_readable|warn|$AF3_DOCKER_IMAGE not found locally"; fi ;;
+esac
+mdl="${AF3_MODELS:-}"
+if [ -z "$mdl" ]; then echo "CHECK|weights_readable|fail|AF3_MODELS not set"
+elif [ -r "$mdl/af3.bin" ]; then echo "CHECK|weights_readable|ok|$mdl/af3.bin"
+elif [ -r "$mdl/af3.bin.zst" ]; then
+  echo "CHECK|weights_readable|fail|only af3.bin.zst in $mdl: decompress it with 'zstd -d'"
+elif [ -e "$mdl/af3.bin" ]; then
+  echo "CHECK|weights_readable|fail|$mdl/af3.bin is not readable by $(id -un): ask the admins for read access, or set AF3_MODEL_DIR to a readable copy (tools/fetch_weights.sh)"
+else echo "CHECK|weights_readable|fail|no af3.bin in $mdl (tools/fetch_weights.sh can fetch one)"; fi
+db="${AF3_DB:-}"
+if [ -z "$db" ]; then echo "CHECK|databases_readable|warn|AF3_DB not set: only MSA-free inference will work"
+else
   [ -r "$db" ] && echo "CHECK|databases_readable|ok|$db" || echo "CHECK|databases_readable|fail|$db"
   if [ -d "$db/mmcif_files" ]; then
     { [ -r "$db/mmcif_files" ] && [ -x "$db/mmcif_files" ]; } \
@@ -163,38 +185,74 @@ else echo "CHECK|gpu_visible|skip|no nvidia-smi (expected on a login or CPU node
 """
 
 
-def cmd_preflight(cfg, args):
-    """Check the cluster env in seconds, before a Slurm array can fail mid-run."""
-    env = cfg["slurm"]["env"]
-    if not Path(env).exists():
-        raise SystemExit(f"preflight: env file not found: {env}")
-    out = subprocess.run(["bash", "-c", _PREFLIGHT_SH, "_", env],
-                         capture_output=True, text=True).stdout
-    checks = [line.split("|", 3)[1:] for line in out.splitlines() if line.startswith("CHECK|")]
-    mock = "mock" in Path(env).name
-    if args.no_run or mock:
-        checks.append(["af3_run_help", "skip",
-                       "mock env (no container)" if mock else "--no-run given"])
-    else:  # the real end-to-end check: start the container and print run_alphafold.py --help
-        cmd = f'source "{env}" >/dev/null 2>&1 && af3_run --help'
-        try:
-            r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
-                               timeout=args.timeout)
-            ok = r.returncode == 0 and ("model_dir" in r.stdout + r.stderr or r.stdout)
-            checks.append(["af3_run_help", "ok" if ok else "fail",
-                           "container ran run_alphafold.py --help" if ok
-                           else (r.stderr.strip().splitlines() or ["non-zero exit"])[-1][:160]])
-        except subprocess.TimeoutExpired:
-            checks.append(["af3_run_help", "fail", f"timed out after {args.timeout}s"])
+def _report(checks, label):
     width = max(len(c[0]) for c in checks)
     mark = {"ok": "PASS", "fail": "FAIL", "warn": "WARN", "skip": "skip"}
     for name, status, detail in checks:
         print(f"  {mark.get(status, status):4}  {name:<{width}}  {detail}")
     failed = [c[0] for c in checks if c[1] == "fail"]
-    print(f"preflight: {'FAILED: ' + ', '.join(failed) if failed else 'all hard checks passed'}"
-          f" ({env})")
+    print(f"{label}: {'FAILED: ' + ', '.join(failed) if failed else 'all hard checks passed'}")
     if failed:
         raise SystemExit(1)
+
+
+def cmd_preflight(cfg, args):
+    """Check the site file in seconds, before an array job can fail mid-run."""
+    env = cfg["cluster"]["env"]
+    if not Path(env).exists():
+        raise SystemExit(f"preflight: site file not found: {env}")
+    out = subprocess.run(["bash", "-c", _PREFLIGHT_SH, "_", env],
+                         capture_output=True, text=True).stdout
+    checks = [line.split("|", 3)[1:] for line in out.splitlines() if line.startswith("CHECK|")]
+    if not any(c[0] == "env_sources" for c in checks):
+        checks.insert(0, ["env_sources", "fail", f"checks did not run to the end: {env}"])
+    runtime = next((ln.split("|", 1)[1] for ln in out.splitlines() if ln.startswith("RUNTIME|")), "")
+    checks.append(["scheduler", *scheduler.submitter_available(cfg)])
+    mock = runtime == "mock"
+    if any(c[1] == "fail" for c in checks[:1]):
+        pass                                   # the site file did not load: nothing to run
+    elif args.no_run or mock:
+        checks.append(["af3_run_help", "skip", "mock predictor" if mock else "--no-run given"])
+    else:  # the real end-to-end check: start AF3 and print run_alphafold.py --help
+        cmd = f'source "{env}" >/dev/null 2>&1 && AF3_GPU=0 af3_run --help'
+        try:
+            r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
+                               timeout=args.timeout)
+            ok = r.returncode == 0 and "model_dir" in r.stdout + r.stderr
+            checks.append(["af3_run_help", "ok" if ok else "fail",
+                           "run_alphafold.py --help ran" if ok
+                           else (r.stderr.strip().splitlines() or ["non-zero exit"])[-1][:160]])
+        except subprocess.TimeoutExpired:
+            checks.append(["af3_run_help", "fail", f"timed out after {args.timeout}s"])
+    print(f"site file: {env}  (runtime {runtime or '?'}, scheduler {cfg['cluster']['scheduler']})")
+    _report(checks, "preflight")
+
+
+SMOKE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "smoke" / "inputs"
+
+
+def cmd_smoke(cfg, args):
+    """One pair, two states, MSA-free: proves runtime + GPU + weights work."""
+    base = workdir(cfg, "smoke")
+    out = base / "outputs"
+    names = sorted(p.stem for p in SMOKE_DIR.glob("*.json"))
+    if args.check:
+        checks = []
+        for n in names:
+            hits = list(out.glob(f"{n}/*summary_confidences.json")) or list(
+                out.glob(f"**/{n}*summary_confidences.json"))
+            checks.append([n, "ok" if hits else "fail",
+                           str(hits[0]) if hits else f"no summary_confidences under {out}"])
+        _report(checks, "smoke")
+        return
+    inputs = base / "inputs"
+    inputs.mkdir(parents=True, exist_ok=True)
+    for p in SMOKE_DIR.glob("*.json"):
+        shutil.copy(p, inputs / p.name)
+    (base / "tasks.txt").write_text(f"{inputs}\n")
+    scheduler.submit(cfg, "infer", "af3_smoke", base / "tasks.txt", "infer", out,
+                     workdir(cfg, "logs"), args.run)
+    print(f"Then: stickermap -c {args.config} smoke --check")
 
 
 def cmd_msa(cfg, args):
@@ -249,23 +307,8 @@ def cmd_assemble(cfg, args):
 def cmd_submit(cfg, args):
     step = "msa" if args.step == "msa" else "infer"
     base = workdir(cfg, {"msa": "msa", "bench": "benchmark"}.get(args.step) or f"stage{args.step[1:]}")
-    tasks = [t for t in (base / "tasks.txt").read_text().splitlines() if t]
-    if not tasks:
-        print("Nothing to submit.")
-        return
-    s = cfg["slurm"][step]
-    logs = workdir(cfg, "logs")
-    cmd = ["sbatch", f"--array=0-{len(tasks) - 1}%{s['max_parallel']}",
-           f"--partition={s['partition']}", f"--cpus-per-task={s['cpus']}", f"--mem={s['mem']}",
-           f"--time={s['time']}", f"--job-name=af3_{args.step}",
-           f"--output={logs}/%x_%A_%a.out", f"--export=ALL,AF3_ENV={cfg['slurm']['env']}"]
-    if s.get("gres"):
-        cmd.append(f"--gres={s['gres']}")
-    cmd += [str(Path(__file__).resolve().parents[1] / "slurm" / "af3_array.sbatch"), str(base / "tasks.txt"),
-            step, str(base / "outputs")]
-    print(shlex.join(cmd))
-    if args.run:
-        subprocess.run(cmd, check=True)
+    scheduler.submit(cfg, step, f"af3_{args.step}", base / "tasks.txt", step, base / "outputs",
+                     workdir(cfg, "logs"), args.run)
 
 
 def cmd_bench_prepare(cfg, args):
@@ -365,9 +408,9 @@ def main(argv=None):
     p = sub.add_parser("assemble", help="write AF3 input JSONs for a stage")
     p.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
     p.set_defaults(fn=cmd_assemble)
-    p = sub.add_parser("submit", help="print (or run) the sbatch command for a step")
+    p = sub.add_parser("submit", help="print (or run) the array submission for a step")
     p.add_argument("--step", choices=("msa", "s1", "s2", "s3", "bench"), required=True)
-    p.add_argument("--run", action="store_true", help="execute sbatch instead of printing it")
+    p.add_argument("--run", action="store_true", help="submit (or, for scheduler local, run) instead of printing")
     p.set_defaults(fn=cmd_submit)
     p = sub.add_parser("score", help="parse AF3 outputs for a stage")
     p.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
@@ -380,10 +423,14 @@ def main(argv=None):
                    help="weight multiplier when two proteins' eCLIP RNA targets gather in "
                         "disjoint compartments (1.0 = off)")
     p.set_defaults(fn=cmd_context_priors)
-    p = sub.add_parser("preflight", help="check the cluster AF3 env before submitting")
+    p = sub.add_parser("preflight", help="check the site file (runtime, image, weights, databases) before submitting")
     p.add_argument("--no-run", action="store_true", help="skip starting the container")
     p.add_argument("--timeout", type=int, default=300, help="seconds for af3_run --help")
     p.set_defaults(fn=cmd_preflight)
+    p = sub.add_parser("smoke", help="one-pair AF3 test of runtime, GPU and weights")
+    p.add_argument("--run", action="store_true", help="submit instead of printing")
+    p.add_argument("--check", action="store_true", help="check the smoke outputs exist")
+    p.set_defaults(fn=cmd_smoke)
     p = sub.add_parser("controls",
                        help="stage 0: composition-matched scramble entities for low-complexity tiles")
     p.add_argument("--top2-frac", type=float, default=0.7,

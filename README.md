@@ -1,8 +1,9 @@
 # stickermap
 
 Staged co-folding screens that map binding sites ("stickers"), PTM switches
-and valency across proteins and nucleic acids, using AlphaFold3 (AF3) on a
-Slurm GPU cluster. This is a working skeleton for stages 0-3 of the funnel:
+and valency across proteins and nucleic acids, using AlphaFold3 (AF3) on an
+HPC cluster (Slurm built in; PBS Pro, LSF and SGE through templates), a GPU
+workstation, or nowhere at all (mock predictor). This is a working skeleton for stages 0-3 of the funnel:
 
 | Stage | Question | What runs |
 |---|---|---|
@@ -17,11 +18,12 @@ so the CPU cost scales with the number of entities, not the number of jobs.
 ## What has and has not been tested
 
 - Tested: `pytest tests` and `demo/run_demo.sh`, which run every
-  stage end to end through the real Slurm array script using
-  `tools/mock_af3.py` in place of AF3. Mock scores are pseudo-random.
-- Not tested: a real AF3 run. Input and output field names follow the AF3
-  `docs/input.md` and `docs/output.md`, but no input JSON has been through
-  AF3's own parser, and `slurm/env.sh` is a template for your site.
+  stage end to end through the same task script the clusters use
+  (`site/array_task.sh`), with `tools/mock_af3.py` in place of AF3. Mock
+  scores are pseudo-random. Slurm `sbatch` commands are checked as text.
+- Not tested: a real AF3 run (`smoke` below is the first one to do), and the
+  PBS Pro, LSF and SGE templates in `site/examples/`, which are starting
+  points to check against your scheduler's documentation.
 - All thresholds in `config.yaml` are placeholders until you calibrate them
   on a positive/decoy benchmark run through this pipeline.
 
@@ -32,18 +34,21 @@ pip install -r requirements.txt
 ./demo/run_demo.sh            # dry run with the mock predictor
 ```
 
-On the cluster, set `slurm.env` in `config.yaml` to a site env file that defines
-the `af3_run` function. `slurm/env.sh` is the generic Singularity template;
-`slurm/env_einstein.sh` drives the Einstein HPC `alphafold3` module (it reads the
-module's `AF3_IMAGE`/`AF3_MODELS`/`AF3_DATABASES`, drops `--nv` for the CPU data
-pipeline, and lets `AF3_MODEL_DIR` point at a private weights copy until the
-shared `af3.bin` is group-readable). Check the env in seconds with
-`python -m stickermap -c config.yaml preflight` (image, weights, databases,
-`mmcif_files`, GPU, and a real `af3_run --help`; `--no-run` skips the container
-on a login node), run the one-pair smoke test in `benchmarks/smoke/`, then:
+On a cluster, pick a site profile in `config.yaml` (`site: einstein` is the
+default; see [Sites](#sites-other-institutions-and-infrastructures)), then check
+it and run the one-pair smoke test before a screen:
 
 ```bash
 S="python -m stickermap -c config.yaml"
+$S preflight              # runtime, image, weights, databases, mmcif_files, GPU, af3_run --help
+$S smoke --run            # 2 MSA-free jobs: runtime + GPU + weights, end to end
+$S smoke --check          # after the jobs finish
+```
+
+`preflight --no-run` skips starting the container (login nodes with limits).
+Then the screen:
+
+```bash
 $S fetch                                  # stage 0: sequences, domains, IDRs, PTM sites
 $S msa && $S submit --step msa --run      # one CPU task per protein
 $S pairs && $S assemble --stage 1 && $S submit --step s1 --run
@@ -54,8 +59,70 @@ $S sets  && $S assemble --stage 3 && $S submit --step s3 --run
 $S score --stage 3
 ```
 
-`submit` without `--run` only prints the `sbatch` command. `assemble` skips
-jobs that already have output, so rerunning assemble + submit resumes a stage.
+`submit` without `--run` only prints the submission (`sbatch ...`, or the
+template command). `assemble` skips jobs that already have output, so rerunning
+assemble + submit resumes a stage.
+
+## Sites: other institutions and infrastructures
+
+Everything that differs between places lives in `site/`; the pipeline itself
+does not change. A site is two files:
+
+| File | Holds | Example |
+|---|---|---|
+| `site/<name>.sh` | where AF3 is: runtime, image, weights, databases; then `source af3_run.sh` | `site/einstein.sh` |
+| `site/<name>.yaml` | how jobs are submitted: scheduler, queues, CPUs, memory, time, GPUs | `site/einstein.yaml` |
+
+Set `site: <name>` (or a path to a `.yaml`) in `config.yaml`; a `cluster:`
+section there overrides any value of the profile (precedence: built-in
+defaults < site profile < config).
+
+| Profile | Scheduler | Runtime | AF3 image and weights |
+|---|---|---|---|
+| `einstein` | Slurm | Singularity | shared `/public/apps/alphafold3` (from `module load alphafold3/alphafold3`) |
+| `generic` | Slurm | Singularity or Apptainer | your paths in `AF3_SIF`, `AF3_MODELS`, `AF3_DB` |
+| `workstation_docker` | local (one task after another) | Docker | the official AF3 Docker image |
+| `mock` | local | mock predictor | none |
+| `site/examples/{pbs_pro,lsf,sge}.yaml` | template | any | copy and edit (untested) |
+
+**Runtimes** (`AF3_RUNTIME` in the `.sh`; every variable is documented at the top
+of `site/af3_run.sh`): `singularity`, `apptainer`, `docker`, or `native` (a
+conda/venv install; set `AF3_ENTRY`, e.g. `python /opt/alphafold3/run_alphafold.py`).
+The data-pipeline step runs without a GPU (`AF3_GPU=0`); inference with one.
+
+**Schedulers** (`cluster.scheduler` in the `.yaml`):
+
+- `slurm`: `sbatch --array` from the resource blocks. Per step: `queue`
+  (partition), `cpus`, `mem`, `time`, `max_parallel`, `gpus` (→ `--gres=gpu:N`)
+  or a raw `gres` such as `gpu:a100:1`, and `extra` for anything else
+  (`["--account=mylab", "--qos=long"]`).
+- `local`: runs the tasks in sequence on this machine (`submit --run`).
+- `template`: any other scheduler. `cluster.template` is a command with
+  placeholders (`{name} {n} {last} {max_parallel} {queue} {cpus} {mem} {mem_gb}
+  {time} {time_hm} {gpus} {logs} {script} {tasks} {mode} {outdir} {env}`), one
+  string or one per step (`msa:`, `infer:`). The task script reads its index
+  from `SLURM_ARRAY_TASK_ID`, `PBS_ARRAY_INDEX`, `LSB_JOBINDEX` or
+  `SGE_TASK_ID` (the last two start at 1 and are shifted), or
+  `STICKERMAP_TASK_ID` for anything else.
+
+**Adding an institution:** copy `site/generic.sh` and `site/generic.yaml` to
+`site/<yours>.*`, fill in the paths and queues, then `preflight` and
+`smoke --run`. If your cluster has an AF3 module, read the variables it exports
+in the `.sh`, as `site/einstein.sh` does.
+
+**Weights.** Use the copy your site provides where there is one: at Einstein
+`site/einstein.sh` takes the shared `/public` weights from the module. If that
+copy is unreadable to you, `preflight` says so; ask the administrators for read
+access, or set `AF3_MODEL_DIR` (Einstein) / `AF3_MODELS` (other sites) to a
+copy you can read. `tools/fetch_weights.sh DEST` fetches one from the link in
+the [AF3 README](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters)
+(checks and decompresses it, mode 600, `AF3_WEIGHTS_URL` overrides the source).
+The weights are for non-commercial use under Google DeepMind's
+[terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md);
+read them before downloading.
+
+The old `slurm:` config section and `slurm/env.sh`, `slurm/env_mock.sh` still
+work (they now point into `site/`); `partition` is read as `queue`.
 
 ## Entity file (JSON or YAML)
 

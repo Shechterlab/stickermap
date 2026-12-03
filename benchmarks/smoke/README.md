@@ -1,7 +1,7 @@
 # AF3 smoke test (one pair, two states)
 
-Confirms that AF3 runs end to end on the cluster before a full screen: the
-Singularity image, GPU passthrough and model weights. Nothing here depends on
+Confirms that AF3 runs end to end at your site before a full screen: the
+runtime (container or native install), GPU passthrough and model weights. Nothing here depends on
 the genetic databases or `mmcif_files`: the inputs are MSA-free and template-free.
 
 | Job | Chains | Tokens |
@@ -16,12 +16,16 @@ written by stickermap's own assembler, so they match what a screen emits.
 ## Run
 
 ```bash
-python -m stickermap -c config.yaml preflight     # on a login node: --no-run skips the container
-sbatch benchmarks/smoke/run_smoke.sbatch
+S="python -m stickermap -c config.yaml"
+$S preflight           # on a login node: --no-run skips the container
+$S smoke --run         # copies inputs/ to <workdir>/smoke and submits one infer task
+$S smoke --check       # once the job has finished
 ```
 
-Pass = both `*_summary_confidences.json` files exist and the log ends with
-`smoke test passed`. Expect a few minutes per job on one GPU, most of it JAX
+It uses the site profile and the `infer` resources from `config.yaml`, so the
+same commands work with Slurm, a template scheduler or `local`. Pass = `smoke
+--check` finds both `*_summary_confidences.json` files; the log is in
+`<workdir>/logs/`. Expect a few minutes per job on one GPU, most of it JAX
 compilation on the first run (cached in `.jax_cache` afterwards).
 
 ## What this does and does not show

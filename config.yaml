@@ -7,7 +7,7 @@ priors: null                          # optional TSV: a, b, source, weight (0-1)
 af3:
   seeds: [1, 2, 3]                    # 5 diffusion samples are produced per seed
   max_tokens: 3072                    # larger jobs are listed in skipped.tsv
-  jobs_per_task: 20                   # input JSONs per Slurm array task
+  jobs_per_task: 20                   # input JSONs per array task
   buckets: [256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120]
 
 constructs:
@@ -58,7 +58,15 @@ benchmark:
   target_precision: 0.9               # threshold = most permissive cutoff reaching this
   min_per_class: 5                    # positives and decoys needed before a threshold is usable
 
-slurm:
-  env: slurm/env_einstein.sh          # af3_run for this cluster (generic template: slurm/env.sh)
-  msa:   {partition: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50}
-  infer: {partition: gpu, gres: "gpu:1", cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20}
+# Where and how AF3 runs. A site profile (site/<name>.yaml + site/<name>.sh) sets
+# the scheduler, resources and the af3_run launcher; anything below overrides it.
+# Profiles: einstein (Einstein HPC: Slurm + shared /public AF3 image and weights),
+# generic (Slurm + your own Singularity image), workstation_docker, mock.
+# Other schedulers (PBS Pro, LSF, SGE): copy site/examples/*.yaml. See README "Sites".
+site: einstein
+# cluster:
+#   scheduler: slurm                 # slurm | local | template
+#   env: my_site.sh                  # site file defining af3_run (relative to this file)
+#   msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
+#   infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}
+#   # per step also: gres: "gpu:a100:1" (raw Slurm GRES), extra: ["--account=mylab"]

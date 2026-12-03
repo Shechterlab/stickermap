@@ -51,14 +51,43 @@ DEFAULTS = {
         "rna_compartments": None,  # eclip_rna_compartments table
         "rna_compartments_max_q": 0.05,
     },
-    "slurm": {
-        "env": "slurm/env.sh",
-        "msa": {"partition": "cpu", "cpus": 8, "mem": "64G", "time": "12:00:00",
-                "max_parallel": 50},
-        "infer": {"partition": "gpu", "gres": "gpu:1", "cpus": 8, "mem": "64G",
-                  "time": "08:00:00", "max_parallel": 20},
+    "site": None,                  # a profile in site/<name>.yaml, or a path to one
+    "cluster": {                   # ("slurm:" is accepted as an old name for this section)
+        "scheduler": "slurm",      # slurm | local | template (see stickermap/scheduler.py)
+        "template": None,          # template scheduler: a command, or {msa: ..., infer: ...}
+        "env": None,               # site file defining af3_run (default: site/generic.sh)
+        "msa": {"queue": "cpu", "cpus": 8, "mem": "64G", "time": "12:00:00",
+                "max_parallel": 50, "gpus": 0},
+        "infer": {"queue": "gpu", "cpus": 8, "mem": "64G", "time": "08:00:00",
+                  "max_parallel": 20, "gpus": 1},
     },
 }
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _cluster_section(raw: dict) -> dict:
+    """The cluster section of a config or site file, accepting the old 'slurm:' name
+    and the old resource key 'partition' (now 'queue')."""
+    sec = _merge(raw.pop("slurm", None) or {}, raw.pop("cluster", None) or {})
+    for step in ("msa", "infer"):
+        res = sec.get(step)
+        if isinstance(res, dict) and "partition" in res and "queue" not in res:
+            res["queue"] = res.pop("partition")
+    return sec
+
+
+def _site_profile(name: str, root: Path) -> tuple[dict, str | None]:
+    """Load site/<name>.yaml (or a path to a profile). Returns (cluster section, env path)."""
+    path = REPO / "site" / f"{name}.yaml"
+    if not path.exists():
+        path = (root / name).resolve()
+    if not path.exists():
+        known = sorted(p.stem for p in (REPO / "site").glob("*.yaml"))
+        raise SystemExit(f"Unknown site '{name}'. Known: {', '.join(known)}; or give a path.")
+    sec = _cluster_section(yaml.safe_load(path.read_text()) or {})
+    env = sec.pop("env", None)
+    return sec, (str((path.parent / env).resolve()) if env else None)
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -70,8 +99,15 @@ def _merge(base: dict, over: dict) -> dict:
 
 def load_config(path: str | Path) -> dict:
     path = Path(path).resolve()
-    cfg = _merge(DEFAULTS, yaml.safe_load(path.read_text()) or {})
     root = path.parent
+    user = yaml.safe_load(path.read_text()) or {}
+    user_cluster = _cluster_section(user)
+    user_env = user_cluster.pop("env", None)
+    site_cluster, site_env = _site_profile(user["site"], root) if user.get("site") else ({}, None)
+    # precedence: defaults < site profile < this config
+    cfg = _merge(DEFAULTS, {**user, "cluster": _merge(site_cluster, user_cluster)})
+    cfg["cluster"]["env"] = (str((root / user_env).resolve()) if user_env
+                             else site_env or str(REPO / "site" / "generic.sh"))
     cfg["root"] = str(root)
     for key in ("workdir", "entities"):
         if cfg.get(key):
@@ -85,7 +121,6 @@ def load_config(path: str | Path) -> dict:
                 "rna_compartments"):
         if sc.get(key):
             sc[key] = str((root / sc[key]).resolve())
-    cfg["slurm"]["env"] = str((root / cfg["slurm"]["env"]).resolve())
     apply_calibration(cfg)
     return cfg
 
