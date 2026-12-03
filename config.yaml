@@ -59,6 +59,6 @@ benchmark:
   min_per_class: 5                    # positives and decoys needed before a threshold is usable
 
 slurm:
-  env: slurm/env.sh                   # defines af3_run for your cluster
+  env: slurm/env_einstein.sh          # af3_run for this cluster (generic template: slurm/env.sh)
   msa:   {partition: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50}
   infer: {partition: gpu, gres: "gpu:1", cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20}

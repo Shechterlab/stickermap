@@ -8,6 +8,7 @@ set -euo pipefail
 TASKS=$1; MODE=$2; OUTDIR=$3
 INPUT_DIR=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$TASKS")
 [ -n "$INPUT_DIR" ] || { echo "No task for index $SLURM_ARRAY_TASK_ID" >&2; exit 1; }
+[ "$MODE" = msa ] && export AF3_NV=""   # data pipeline is CPU-only; skip GPU passthrough
 source "$AF3_ENV"   # defines the af3_run function for this cluster
 mkdir -p "$OUTDIR"
 echo "[$(date)] $MODE $INPUT_DIR -> $OUTDIR"
