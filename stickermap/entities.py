@@ -193,6 +193,7 @@ def resolve_na(name: str, spec: dict, kind: str) -> dict:
 def _load_spec(path: Path, seen: set | None = None) -> dict:
     """Entities file plus any files it lists under ``include`` (relative to it)."""
     seen = seen if seen is not None else set()
+    seen.add(path.resolve())  # so an included file that includes the root back is skipped
     spec = yaml.safe_load(path.read_text()) or {}
     for inc in spec.pop("include", []) or []:
         sub = (path.parent / inc).resolve()

@@ -102,7 +102,7 @@ def score_rows(cfg: dict, combos: list[dict], entities: dict | None = None) -> t
     for combo in combos:
         units = [Unit.parse(u) for u in combo["units"].split(";")]
         try:
-            pred = Prediction(out_dir, combo["job"], units, cfg)
+            pred = Prediction(out_dir, combo["job"], units, cfg, entities)
         except FileNotFoundError:
             missing += 1
             continue

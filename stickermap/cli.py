@@ -255,10 +255,10 @@ def cmd_score(cfg, args):
         write_tsv(_stage_file(cfg, 3, "scores.tsv"), out)
         print(f"stage 3: scored {len(out)} jobs, {missing} without output")
         return
-    out, missing = score.score_pairs(cfg, stage, rows)
+    ents = entities.load(cfg)
+    out, missing = score.score_pairs(cfg, stage, rows, ents)
     cols = (combos.S1_COLS if stage == 1 else combos.S2_COLS) + score.PAIR_COLS
     metric = cfg[f"stage{stage}"]["metric"]
-    ents = entities.load(cfg)
     window = cfg["site_context"]["window"]
     score.annotate_modulators(out, ents, window)
     cols += score.MOD_COLS

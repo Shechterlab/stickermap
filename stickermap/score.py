@@ -74,7 +74,8 @@ def ipsae(pae: np.ndarray, rows: np.ndarray, cols: np.ndarray, cutoff: float,
 class Prediction:
     """Top-ranked AF3 prediction for one job, with per-sample summaries."""
 
-    def __init__(self, out_dir: Path, job: str, units: list[Unit], cfg: dict):
+    def __init__(self, out_dir: Path, job: str, units: list[Unit], cfg: dict,
+                 entities: dict | None = None):
         d = out_dir / job
         self.job, self.units, self.cfg = job, units, cfg
         self.summary = read_json(d / f"{job}_summary_confidences.json")
@@ -83,7 +84,7 @@ class Prediction:
         self.contacts = np.asarray(conf["contact_probs"], dtype=float)
         self.tok_chain = np.asarray(conf["token_chain_ids"])
         self.chain_order = list(self.summary.get("chain_ids") or dict.fromkeys(self.tok_chain))
-        self.ids = chain_ids(units)
+        self.ids = chain_ids(units, entities)  # entities: so duplex DNA's 2nd strand is included
         cif = d / f"{job}_model.cif"
         toks = token_residues(cif) if cif.exists() else []
         if len(toks) == len(self.tok_chain):
@@ -143,7 +144,8 @@ PAIR_COLS = ["iptm", "iptm_mean", "iptm_sd", "n_samples", "pae_min", "ipsae", "c
              "has_clash", "footprint_x", "footprint_y", "hit"]
 
 
-def score_pairs(cfg: dict, stage: int, combos: list[dict]) -> tuple[list[dict], int]:
+def score_pairs(cfg: dict, stage: int, combos: list[dict],
+                entities: dict | None = None) -> tuple[list[dict], int]:
     """Score two-unit jobs. Returns (rows, number of jobs with no output yet)."""
     out_dir = Path(cfg["workdir"]) / f"stage{stage}" / "outputs"
     st = cfg[f"stage{stage}"]
@@ -151,7 +153,7 @@ def score_pairs(cfg: dict, stage: int, combos: list[dict]) -> tuple[list[dict], 
     for combo in combos:
         units = [Unit.parse(u) for u in combo["units"].split(";")]
         try:
-            pred = Prediction(out_dir, combo["job"], units, cfg)
+            pred = Prediction(out_dir, combo["job"], units, cfg, entities)
         except FileNotFoundError:
             missing += 1
             continue

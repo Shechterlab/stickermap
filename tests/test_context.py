@@ -229,3 +229,44 @@ def test_compartment_downweights_priors():
     csets = sc._compartment_sets(ents)
     assert sc.compartment_factor("A", "B", csets, 0.5) == 0.5
     assert sc.compartment_factor("A", "A", csets, 0.5) == 1.0        # shares with itself
+
+
+def test_duplex_dna_scoring_includes_complement(tmp_path):
+    """Regression: the scorer must see the complement strand (chain C), not just B."""
+    import json
+
+    import numpy as np
+
+    from stickermap.common import Unit, reverse_complement
+    from stickermap.score import Prediction
+    ents = {"P": {"kind": "protein", "sequence": "MK", "msa": False, "ptms": [],
+                  "idrs": [], "domains": []},
+            "D": {"kind": "dna", "sequence": "AC", "complement": reverse_complement("AC"),
+                  "modifications": [], "copies": 1, "msa": False, "origin": "", "origin_detail": ""}}
+    units = [Unit("P", 1, 2, "unmod"), Unit("D", kind="dna")]
+    job = "j"
+    d = tmp_path / job
+    d.mkdir()
+    # 3 chains A(protein,2 tok), B+C (dna, 2 tok each) -> 6 tokens
+    tok_chain = ["A", "A", "B", "B", "C", "C"]
+    n = len(tok_chain)
+    contacts = np.zeros((n, n))
+    contacts[0, 4] = contacts[4, 0] = 0.9  # protein token 0 contacts complement strand C only
+    (d / f"{job}_confidences.json").write_text(json.dumps({
+        "pae": np.ones((n, n)).tolist(), "contact_probs": contacts.tolist(),
+        "token_chain_ids": tok_chain}))
+    order = ["A", "B", "C"]
+    iptm = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    iptm[0][2] = iptm[2][0] = 0.7  # A-C interface
+    (d / f"{job}_summary_confidences.json").write_text(json.dumps({
+        "chain_ids": order, "chain_pair_iptm": iptm,
+        "chain_pair_pae_min": [[1, 1, 1], [1, 1, 1], [1, 1, 1]], "ranking_score": 0.5}))
+    pred = Prediction(tmp_path, job, units, {"score": {"contact_prob": 0.5, "pae_cutoff": 10.0}}, ents)
+    assert pred.ids == [["A"], ["B", "C"]]
+    r = pred.pair(0, 1)
+    assert r["contact_max"] == 0.9   # the A-C contact is seen (would be 0 if C were dropped)
+    assert r["iptm"] == 0.7          # the A-C ipTM is seen
+    # without entities the complement is dropped and the contact is missed
+    bad = Prediction(tmp_path, job, units, {"score": {"contact_prob": 0.5, "pae_cutoff": 10.0}})
+    assert bad.ids == [["A"], ["B"]]
+    assert bad.pair(0, 1)["contact_max"] == 0.0

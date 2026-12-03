@@ -475,6 +475,8 @@ def control_entities(entities: dict, tile_len: int, tile_step: int,
                     continue
                 seen.add(sub)
                 scr = _scramble(sub, seed=sum(map(ord, sub)))
+                if scr == sub:  # a homopolymer has no distinct shuffle: no useful control
+                    continue
                 cname = f"{tag}_scr_{ts}_{te}"
                 frag["proteins"][cname] = {"sequence": scr, "idrs": "all", "msa": False,
                                            "context": False}
