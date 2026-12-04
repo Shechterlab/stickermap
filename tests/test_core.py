@@ -253,6 +253,105 @@ def test_msa_source_prefers_an_msa_building_entity():
     assert out["P2"]["msa_source"] == "P"          # later identical one shares it
 
 
+def test_rna_msa_tri_state(tmp_path):
+    """RNA msa: false -> MSA-free (""), true/auto -> AF3 builds it via the data
+    pipeline (embedded), msa_a3m -> a provided alignment embedded verbatim.
+    RNA never gets a paired MSA or templates (AF3: protein-only)."""
+    from stickermap import assemble, entities
+    from stickermap.common import Unit
+    from stickermap.msa import msa_job
+    (tmp_path / "aln.a3m").write_text(">query\nGGACUU\n>h1\nGGGCUU\n")
+    (tmp_path / "e.json").write_text(json.dumps({"rnas": {
+        "free":  {"sequence": "GGACUU"},                       # default: MSA-free
+        "built": {"sequence": "AUAUAU", "msa": "auto"},         # AF3 builds the MSA
+        "given": {"sequence": "CCGGCC", "msa": True, "msa_a3m": "aln.a3m"}}}))
+    cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),
+           "constructs": DEFAULTS["constructs"], "site_context": DEFAULTS["site_context"],
+           "af3": {"seeds": [1]}, "stage2": {"min_msa_coverage": 0.5}}
+    (tmp_path / "w").mkdir()
+    out = entities.resolve(cfg)
+    assert (out["free"]["msa"], out["free"]["msa_a3m"]) == (False, None)
+    assert (out["built"]["msa"], out["built"]["msa_a3m"]) == (True, None)   # auto -> True
+    assert out["given"]["msa"] is True and out["given"]["msa_a3m"].endswith("aln.a3m")
+
+    # only the AF3-built RNA needs a data-pipeline job; free and provided-A3M do not
+    info = assemble.write_msa_inputs(cfg, out)
+    assert info["written"] == 1
+    tasks = (tmp_path / "w" / "msa" / "tasks.txt").read_text()
+    assert msa_job("built") in tasks and msa_job("free") not in tasks and msa_job("given") not in tasks
+
+    # fake the pipeline output so the built RNA can embed it
+    job = msa_job("built")
+    d = tmp_path / "w" / "msa" / "outputs" / job
+    d.mkdir(parents=True)
+    (d / f"{job}_data.json").write_text(json.dumps(
+        {"sequences": [{"rna": {"unpairedMsa": ">query\nAUAUAU\n>x\nAUGUAU\n"}}]}))
+    asm = assemble.Assembler(cfg, out)
+    blocks = {n: asm.chain(Unit(n, kind="rna"), ["A"])[0]["rna"] for n in ("free", "built", "given")}
+    assert blocks["free"]["unpairedMsa"] == ""
+    assert "AUGUAU" in blocks["built"]["unpairedMsa"]           # the pipeline-built alignment
+    assert "GGGCUU" in blocks["given"]["unpairedMsa"]           # the provided A3M verbatim
+    for b in blocks.values():                                  # RNA: no paired MSA, no templates
+        assert "pairedMsa" not in b and "templates" not in b
+
+
+def test_rna_msa_rejects_protein_only_fields(tmp_path):
+    from stickermap import entities
+    for bad in ({"sequence": "GGACUU", "templates": []},
+                {"sequence": "GGACUU", "pairedMsa": "x"},
+                {"sequence": "GGACUU", "msa_a3m": "x.a3m"}):      # msa_a3m without msa: true
+        with pytest.raises(SystemExit):
+            entities.resolve_na("r", bad, "rna")
+
+
+_SI_HEADER = ("site_id\tevidence_type\tlocalisation\tpartner_kind\tpartner_accession\t"
+              "partner_gene\tsource\tstructures\tscore\tdistance_a\tdetail\tcounts_as_evidence\n")
+
+
+def _si_table(tmp_path):
+    rows = [
+        "P0A:R10\tpredicted_interface\tat_residue\tprotein\tP0B\tGENEB\tProtVar\t\t0.72\t\tm\ttrue",
+        "P0A:R10\tpdb_protein\tat_residue\tprotein\tP0C\tGENEC\tPDBe-KB\t1abc\t\t\tobs\ttrue",
+        "P0A:R10\trna_crosslink\tat_residue\trna\t\t\tpepR-MS\t\t\t\tx\ttrue",     # not protein
+        "P0B:R5\tpredicted_contact\tat_residue\tprotein\tP0A\tGENEA\tProtVar\tP0B_P0A\t0.60\t3.5\tc\tfalse",
+        "P0C:R9\tpredicted_interface\tat_residue\tprotein\tP0Z\tGENEZ\tProtVar\t\t0.40\t\tm\ttrue",  # P0Z not a screen entity
+    ]
+    path = tmp_path / "methylarginine_site_interactions_v1.tsv"
+    path.write_text(_SI_HEADER + "\n".join(rows) + "\n")
+    return str(path)
+
+
+def _si_entities():
+    def prot(acc):
+        return {"kind": "protein", "uniprot": acc, "sequence": "M" * 40,
+                "screen": {"start": 1, "end": 40, "copies": 1}}
+    return {"A": prot("P0A"), "B": prot("P0B"), "C": prot("P0C-2"), "D": prot("P0D")}
+
+
+def test_site_interaction_priors(tmp_path):
+    from stickermap import interactions
+    rows = interactions.build_priors(_si_entities(), [_si_table(tmp_path)])
+    by_pair = {(r["a"], r["b"]): r for r in rows}
+    assert set(by_pair) == {("A", "B"), ("A", "C")}            # self/rna/non-entity/counts-false dropped
+    assert by_pair[("A", "B")]["source"] == "site_interactions:ProtVar"
+    assert by_pair[("A", "B")]["weight"] == "0.720"            # pDockQ carried through
+    assert by_pair[("A", "C")]["source"] == "site_interactions:PDBe-KB"
+    assert by_pair[("A", "C")]["weight"] == "0.900"            # observed PDB interface (isoform-matched)
+
+
+def test_site_interaction_benchmark(tmp_path):
+    from stickermap import interactions
+    from stickermap.common import Unit
+    rows = interactions.build_benchmark(_si_entities(), [_si_table(tmp_path)], seed=0)
+    pos = [r for r in rows if r["label"] == "positive"]
+    dec = [r for r in rows if r["label"] == "decoy"]
+    assert len(pos) == 1 and pos[0]["units"] == "A:1-40:unmod;C:1-40:unmod"  # observed A-C
+    assert len(dec) == 1
+    bait, partner = (Unit.parse(u).entity for u in dec[0]["units"].split(";"))
+    assert bait == "A" and partner == "D"                      # same bait, no-evidence partner (not B/C)
+    assert dec[0]["group"] == pos[0]["group"]                  # matched set
+
+
 def test_idr_edges_skip_nested_domains(tmp_path):
     from stickermap import entities
     cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),

@@ -42,6 +42,7 @@ DEFAULTS = {
         "pin": None,               # optional PTMcontext data_pin.json, to flag a version mismatch
         "release_marks": ["methylarginine"],  # marks to pull from the release (site + NA-contact tables)
         "tables": [],              # PTM site tables (PTM_Pipeline release schema); override the release
+        "site_interactions": [],   # <mark>_site_interactions tables: stage-0 priors (see `site-priors`)
         "dense_regions": None,     # methyl-dense regions table (PTM_Pipeline clustering analysis)
         "readers": None,           # reader catalogue TSV (see examples/readers.tsv)
         "condensates": None,       # CD-CODE membership table with roles and confidence
@@ -129,7 +130,7 @@ def load_config(path: str | Path, model: str | None = None) -> dict:
     priors = cfg.get("priors") or []
     cfg["priors"] = [str((root / p).resolve()) for p in ([priors] if isinstance(priors, str) else priors)]
     sc = cfg["site_context"]
-    for key in ("tables", "na_contacts"):
+    for key in ("tables", "na_contacts", "site_interactions"):
         sc[key] = [str((root / p).resolve()) for p in sc.get(key) or []]
     for key in ("dense_regions", "readers", "condensates", "partners", "na_regions", "rbns",
                 "rna_compartments"):
@@ -156,6 +157,8 @@ def _apply_release(sc: dict, root: Path, warn) -> None:
         sc["tables"] = rel.site_tables(marks)
     if not sc["na_contacts"]:
         sc["na_contacts"] = rel.na_contact_tables(marks)
+    if not sc["site_interactions"]:
+        sc["site_interactions"] = rel.site_interaction_tables(marks)
     for role in ("dense_regions", "condensates", "partners", "na_regions", "rbns", "rna_compartments"):
         if not sc.get(role):
             sc[role] = rel.single(role)

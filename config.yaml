@@ -46,13 +46,14 @@ score:  {contact_prob: 0.5, pae_cutoff: 10.0}
 # site_context:
 #   release: ../PTM_Pipeline/releases/v1.8.0   # resolves the tables below by role
 #   pin: ../ptmcontext/data_pin.json           # optional: warn if its version differs
-#   release_marks: [methylarginine]  # marks to pull from the release (site + NA-contact tables)
+#   release_marks: [methylarginine]  # marks to pull (site, NA-contact and site_interactions tables)
 #   readers: examples/readers.tsv    # reader classes by gene or InterPro domain
 #   model_marks: [methylarginine]    # marks whose sites may be modelled as residues
 #   rme2_default: DA2                # CCD for an Rme2 of unknown type (ADMA). Symmetric-reader
 #                                    # screens (SMN/SND1 Tudor, Sm proteins) should set 2MR (SDMA).
 #                                    # Rme1/Rme2-mixed and unknown-degree sites are never modelled.
 #   window: 5                        # residues either side of a footprint counted as modulators
+#   # site_interactions: []  # <mark>_site_interactions tables -> stage-0 priors via `site-priors`
 #   # Or give each table an explicit path (overrides the release):
 #   # tables: []          dense_regions: null   condensates: null   partners: null
 #   # na_contacts: []     na_regions: null      rbns: null          rna_compartments: null

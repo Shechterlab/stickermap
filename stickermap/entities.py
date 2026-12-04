@@ -53,6 +53,21 @@ def _construct(value) -> dict:
     return {"start": value[0], "end": value[1], "copies": 1}
 
 
+def parse_msa(val, default: bool) -> bool:
+    """Normalise the ``msa`` toggle. ``true``/``false`` as given; ``auto`` (the
+    name AF3's own docs use for "let the data pipeline build the MSA") is an
+    alias of ``true`` -- in this staged pipeline that MSA is built by the data
+    pipeline step and embedded, which is equivalent to AF3 building it inline.
+    Any other string is an error, so a typo is caught rather than read as true."""
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str) and val.strip().lower() == "auto":
+        return True
+    raise SystemExit(f"msa: must be true, false or 'auto' (got {val!r})")
+
+
 def _sequence(spec: dict, record: dict) -> str:
     if "repeat" in spec:  # e.g. {"unit": "GR", "n": 20}
         return spec["repeat"]["unit"].upper() * int(spec["repeat"]["n"])
@@ -112,7 +127,7 @@ def resolve_protein(name: str, spec: dict, cfg: dict, cache: Path) -> dict:
         ptm.check_parent(site["ccd"], seq[pos - 1], f"{name} residue {pos}")
 
     # MSA: on by default for UniProt entries, off for custom/repeat sequences.
-    msa = bool(spec.get("msa", bool(spec.get("uniprot"))))
+    msa = parse_msa(spec.get("msa"), bool(spec.get("uniprot")))
     genes = record.get("genes") or [{}]
     explicit = bool(spec.get("ptms") or spec.get("ptms_from_uniprot"))
     return {"kind": "protein", "uniprot": spec.get("uniprot"), "sequence": seq, "msa": msa,
@@ -187,8 +202,18 @@ def resolve_na(name: str, spec: dict, kind: str) -> dict:
     complement = reverse_complement(seq) if duplex else ""
     if duplex and int(spec.get("copies", 1)) != 1:
         raise ValueError(f"{name}: a duplex DNA entity must have copies: 1.")
+    # AF3 gives RNA only an unpaired MSA; paired MSAs and templates are protein-only.
+    forbidden = {"pairedMsa", "pairedMsaPath", "templates"} & set(spec)
+    if forbidden:
+        raise SystemExit(f"{name}: {', '.join(sorted(forbidden))} not valid for "
+                         f"{kind.upper()} (AF3: RNA/DNA take no paired MSA or templates).")
+    msa = parse_msa(spec.get("msa"), False)
+    a3m = spec.get("msa_a3m")  # an A3M file to embed as this RNA's unpaired MSA
+    if a3m and (kind == "dna" or not msa):
+        raise SystemExit(f"{name}: msa_a3m needs an RNA with msa: true (DNA takes no MSA; "
+                         f"msa: false means MSA-free).")
     return {"kind": kind, "sequence": seq, "modifications": mods,
-            "copies": int(spec.get("copies", 1)), "msa": bool(spec.get("msa", False)),
+            "copies": int(spec.get("copies", 1)), "msa": msa, "msa_a3m": a3m,
             "complement": complement,  # second strand for duplex DNA (empty = single-stranded)
             # protein whose data this RNA/DNA came from (context-nucleic-acids), if any
             "origin": spec.get("origin", ""), "origin_detail": spec.get("origin_detail", "")}
@@ -220,7 +245,9 @@ def _assign_msa_sources(out: dict) -> None:
     msa: false never claims a sequence and leaves its real partner MSA-less."""
     first: dict[tuple, str] = {}
     for name, ent in out.items():
-        if ent.get("msa") and ent["kind"] != "dna":
+        # a provided-A3M RNA carries its own alignment: it neither builds a
+        # pipeline MSA to share nor borrows another entity's.
+        if ent.get("msa") and ent["kind"] != "dna" and not ent.get("msa_a3m"):
             ent["msa_source"] = first.setdefault((ent["kind"], ent["sequence"]), name)
 
 
@@ -230,11 +257,17 @@ def resolve(cfg: dict) -> dict:
     out: dict[str, dict] = {}
     for name, p in (spec.get("proteins") or {}).items():
         out[name] = resolve_protein(name, p, cfg, cache)
+    base = Path(cfg["entities"]).parent
     for kind in NA_KINDS:
         for name, r in (spec.get(kind + "s") or {}).items():
             if name in out:
                 raise ValueError(f"Duplicate entity name '{name}'.")
             out[name] = resolve_na(name, r, kind)
+            if out[name].get("msa_a3m"):  # resolve relative to the entities file
+                p = (base / out[name]["msa_a3m"]).resolve()
+                if not p.exists():
+                    raise SystemExit(f"{name}: msa_a3m file not found: {p}")
+                out[name]["msa_a3m"] = str(p)
     attach_context(cfg, out)
     _assign_msa_sources(out)
     for name in out:

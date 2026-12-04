@@ -64,8 +64,12 @@ class Assembler:
                 block["modifications"] = [{"modificationType": m["ccd"], "basePosition": m["pos"]}
                                           for m in ent["modifications"]]
             if unit.kind == "rna":  # "" = MSA-free; DNA takes no MSA field
-                block["unpairedMsa"] = (self._msa_block(unit.entity, "rna")["unpairedMsa"]
-                                        if ent["msa"] else "")
+                if ent.get("msa_a3m"):            # a provided alignment, embedded verbatim
+                    block["unpairedMsa"] = Path(ent["msa_a3m"]).read_text()
+                elif ent["msa"]:                  # AF3 built it in the data pipeline step
+                    block["unpairedMsa"] = self._msa_block(unit.entity, "rna")["unpairedMsa"]
+                else:                             # MSA-free (single sequence)
+                    block["unpairedMsa"] = ""
             out = [{unit.kind: block}]
             if comp:  # duplex: a second, complementary DNA chain
                 out.append({"dna": {"id": ids[-1], "sequence": comp}})
@@ -161,8 +165,8 @@ def write_msa_inputs(cfg: dict, entities: dict) -> dict:
     in_dir.mkdir()
     tasks, done, shared = [], 0, 0
     for name, ent in entities.items():
-        if not ent.get("msa") or ent["kind"] == "dna":
-            continue
+        if not ent.get("msa") or ent["kind"] == "dna" or ent.get("msa_a3m"):
+            continue  # provided-A3M RNA embeds its own alignment; no pipeline job
         if ent.get("msa_source", name) != name:
             shared += 1
             continue

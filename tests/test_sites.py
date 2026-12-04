@@ -272,6 +272,10 @@ def _fake_release(tmp_path):
         "supporting/methylarginine_nucleic_acid_contacts_v9.9.9.tsv": "site_id\tnucleic_acid\n",
         "supporting/methylarginine_nucleic_acid_near_sites_v9.9.9.tsv": "site_id\tnucleic_acid\n",
         "supporting/methylarginine_nucleic_acid_proximal_sites_v9.9.9.tsv": "site_id\tnucleic_acid\n",
+        "supporting/methylarginine_site_interactions_v9.9.9.tsv":
+            "site_id\tpartner_kind\tpartner_accession\tevidence_type\tsource\tscore\tcounts_as_evidence\n",
+        "supporting/phospho_site_interactions_v9.9.9.tsv":
+            "site_id\tpartner_kind\tpartner_accession\tevidence_type\tsource\tscore\tcounts_as_evidence\n",
         "analyses/clustering/arg_methyl_multiscale_density_significant_regions.tsv":
             "canonical_UniProtAC\tbest_window_start\tbest_window_end\tq_value\n",
         "human_methylarginine_proteins_v9.9.9.tsv": "uniprot_accession\tcondensates\n",
@@ -296,9 +300,12 @@ def test_release_resolves_tables_and_records_provenance(tmp_path):
         "human_methylarginine_sites_v9.9.9.tsv", "human_phosphorylation_sites_v9.9.9.tsv"]
     assert len(sc["na_contacts"]) == 3 and os.path.basename(sc["na_regions"]).startswith("nucleic_acid")
     assert os.path.basename(sc["dense_regions"]) == "arg_methyl_multiscale_density_significant_regions.tsv"
+    assert [os.path.basename(t) for t in sc["site_interactions"]] == [
+        "methylarginine_site_interactions_v9.9.9.tsv", "phospho_site_interactions_v9.9.9.tsv"]
     prov = sc["_provenance"]
     assert prov["version"] == "v9.9.9" and prov["uniprot_snapshot"] == "uniprot_human_2099_01"
-    assert len(prov["files"]) == len(sc["tables"]) + len(sc["na_contacts"]) + 6  # + single-file roles
+    assert len(prov["files"]) == (len(sc["tables"]) + len(sc["na_contacts"])
+                                  + len(sc["site_interactions"]) + 6)  # + single-file roles
 
 
 def test_release_explicit_path_overrides(tmp_path):

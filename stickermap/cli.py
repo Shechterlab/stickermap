@@ -7,7 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import assemble, benchmark, combos, entities, scheduler, score, sitecontext, sites
+from . import (assemble, benchmark, combos, entities, interactions, scheduler, score,
+               sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -86,6 +87,30 @@ def cmd_context_priors(cfg, args):
     path = Path(args.out) if args.out else Path(cfg["workdir"]) / "context_priors.tsv"
     write_tsv(path, rows, ["a", "b", "source", "weight", "detail"])
     print(f"Wrote {len(rows)} prior rows to {path}. Add it to 'priors:' in the config to use it.")
+
+
+def cmd_site_priors(cfg, args):
+    ents = entities.load(cfg)
+    paths = cfg["site_context"]["site_interactions"]
+    if not paths:
+        raise SystemExit("No site_interactions tables. Set site_context.site_interactions, or "
+                         "site_context.release with the mark in site_context.release_marks.")
+    rows = interactions.build_priors(ents, paths)
+    path = Path(args.out) if args.out else Path(cfg["workdir"]) / "priors_site_interactions.tsv"
+    write_tsv(path, rows, ["a", "b", "source", "weight", "detail"])
+    pairs = len({(r["a"], r["b"]) for r in rows})
+    by_src = {}
+    for r in rows:
+        by_src[r["source"]] = by_src.get(r["source"], 0) + 1
+    print(f"Wrote {len(rows)} prior rows ({pairs} pairs) to {path}. Add it to 'priors:' in the "
+          f"config. By source: " + (", ".join(f"{k} {v}" for k, v in sorted(by_src.items())) or "none"))
+    if args.benchmark:
+        brows = interactions.build_benchmark(ents, paths, seed=cfg["stage0"]["rng_seed"])
+        bpath = Path(cfg["workdir"]) / "benchmark_site_interactions.tsv"
+        write_tsv(bpath, brows, interactions.BENCH_INPUT_COLS)
+        npos = sum(r["label"] == "positive" for r in brows)
+        print(f"Wrote {bpath}: {npos} positives (observed PDB interfaces) + {len(brows) - npos} "
+              f"matched decoys. Calibrate stage-1 with: bench-prepare --file {bpath}")
 
 
 NA_ENTITY_COLS = ["entity", "kind", "protein", "source", "sequence", "detail"]
@@ -499,6 +524,11 @@ def main(argv=None):
                    help="weight multiplier when two proteins' eCLIP RNA targets gather in "
                         "disjoint compartments (1.0 = off)")
     p.set_defaults(fn=cmd_context_priors)
+    p = sub.add_parser("site-priors", help="stage 0: priors (and a benchmark) from PTM_Pipeline site_interactions")
+    p.add_argument("--benchmark", action="store_true",
+                   help="also write a positive/decoy stage-1 benchmark from observed PDB interfaces")
+    p.add_argument("--out", help="output priors TSV (default: <workdir>/priors_site_interactions.tsv)")
+    p.set_defaults(fn=cmd_site_priors)
     p = sub.add_parser("preflight", help="check the site file (runtime, image, weights, databases) before submitting")
     p.add_argument("--no-run", action="store_true", help="skip starting the container")
     p.add_argument("--timeout", type=int, default=300, help="seconds for af3_run --help")

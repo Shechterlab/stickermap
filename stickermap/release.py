@@ -45,6 +45,12 @@ _NA_CONTACTS = {
     "methylarginine": "methylarginine", "phosphorylation": "phospho",
     "methyllysine": "methyllysine", "acetylation": "lysine",
 }
+# site-table mark -> site-set name used in <set>_site_interactions_<v>.tsv
+# (PTM_Pipeline scripts/64; predicted interfaces are populated for methylarginine only)
+_SITE_SET = {
+    "methylarginine": "methylarginine", "phosphorylation": "phospho",
+    "methyllysine": "methyllysine", "acetylation": "lysine",
+}
 
 
 def _md5(path: Path) -> str:
@@ -126,6 +132,17 @@ class Release:
                 p = self._resolve(f"supporting/{prefix}_nucleic_acid_{kind}_{{v}}.tsv")
                 if p:
                     out.append(str(p))
+        return out
+
+    def site_interaction_tables(self, marks: list[str]) -> list[str]:
+        out = []
+        for m in marks:
+            setname = _SITE_SET.get(m)
+            if not setname:
+                continue  # this mark has no site_interactions table in the release
+            p = self._resolve(f"supporting/{setname}_site_interactions_{{v}}.tsv")
+            if p:
+                out.append(str(p))
         return out
 
     def provenance(self) -> dict:

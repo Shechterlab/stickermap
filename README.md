@@ -192,14 +192,24 @@ Protein keys, all optional except a sequence source:
 | `idrs` | Regions to tile: list of `[start, end]`, or `"all"` | UniProt Disordered regions plus gaps between domains |
 | `ptms` | Explicit sites: `[{pos, type}]` | none |
 | `ptms_from_uniprot` | Regexes matched against UniProt "Modified residue" text | none |
-| `msa` | Run the data pipeline for this protein | true with `uniprot`, else false |
+| `msa` | Build an MSA (`true`/`auto`, the data pipeline) or run MSA-free (`false`) | true with `uniprot`, else false |
 | `context` | Attach site-context data (below) to this protein | true |
 | `model_context` | Model context sites of `site_context.model_marks` as residues | true unless `ptms`/`ptms_from_uniprot` given |
 | `reads` | Extra marks this protein reads, e.g. `["methylarginine"]` | none |
 
-RNA/DNA keys: `sequence`, `modifications`, `copies`, `msa`, and `origin` (the
-protein whose data a sequence came from; set by `context-nucleic-acids`). A
-top-level `include: [file, ...]` merges other entity files, relative to this one.
+RNA/DNA keys: `sequence`, `modifications`, `copies`, `msa`, `msa_a3m`, and
+`origin` (the protein whose data a sequence came from; set by
+`context-nucleic-acids`). A top-level `include: [file, ...]` merges other entity
+files, relative to this one.
+
+For RNA, `msa` is three-way. `false` (the default) runs MSA-free — a single
+sequence, correct and fast for short probes (SELEX/RBNS motifs, a few turns of a
+helix). `true` or `auto` makes the data pipeline build an MSA for the RNA (AF3's
+recommended path for a structured RNA: snRNA, rRNA, tRNA, a riboswitch, a long
+structured UTR); run the `msa` step as for proteins and it is embedded at
+inference. `msa_a3m: <file>` (with `msa: true`) embeds a curated A3M you provide
+(e.g. an Rfam seed) instead. DNA never takes an MSA, and RNA takes no paired MSA
+or templates (AF3: protein-only) — those keys on an RNA/DNA entity are an error.
 
 PTM types are CCD codes or aliases (`pS pT pY ADMA SDMA MMA Cit Kac Kme1 Kme2
 Kme3 m6A Psi m5C`); see `stickermap/ptm.py` to add more. UniProt does not
@@ -225,7 +235,23 @@ Footprints use parent-sequence residue numbering.
 TSV with columns `a  b  source  weight`. Weights from several sources combine
 as 1 - product(1 - w). With `stage0.mode: prior` the top pairs are run together
 with `random_n` randomly chosen other pairs; the `selection` column records
-which is which, so a later classifier can be evaluated on the unbiased set.
+which is which, so a later classifier can be evaluated on the unbiased set
+(this is also what the empirical FDR in `report` is computed from).
+
+Two commands write prior files you add to `priors:`:
+
+- `site-priors` — from a PTM_Pipeline `site_interactions` table (set
+  `site_context.site_interactions`, or just `site_context.release` with the mark
+  in `release_marks`). Observed PDB interfaces (PDBe-KB) get weight 0.9;
+  predicted interfaces carry their own pDockQ/ipTM as the weight; IntAct records
+  get 0.4. Each pair keeps the strongest record per source, so redundant PDB
+  entries do not inflate the noisy-OR. **Predicted interfaces are populated for
+  methylarginine only** (PTM_Pipeline computes them for that mark); for other
+  marks the table gives observed interfaces and cell evidence but no model
+  scores. `site-priors --benchmark` also writes a stage-1 positive/decoy
+  benchmark: each pair with an observed PDB interface is a positive, matched by
+  the same bait against a protein with no interaction evidence to it.
+- `context-priors` — from shared condensates and the partner table (below).
 
 ## Site context: PTMs and nucleic acids as modulators
 
@@ -265,6 +291,7 @@ site_context:
   na_regions: supporting/nucleic_acid_regions_v1.8.0.tsv
   rbns: supporting/rna_bind_n_seq_v1.8.0.tsv
   rna_compartments: supporting/eclip_rna_compartments_v1.8.0.tsv
+  site_interactions: [supporting/methylarginine_site_interactions_v1.8.0.tsv]  # stage-0 priors (`site-priors`)
 ```
 
 Sites are checked against the sequence stickermap uses (the table's MD5 when
@@ -326,8 +353,9 @@ domains/IDRs), so its tiles line up with the original's one to one.
 `release.json` and `MD5SUMS`). stickermap then resolves each table by role,
 rather than by hand-set paths:
 
-- `release_marks` (default `[methylarginine]`) chooses which site tables and
-  nucleic-acid contact tables to pull; the single-role tables (`na_regions`,
+- `release_marks` (default `[methylarginine]`) chooses which site tables,
+  nucleic-acid contact tables and `site_interactions` tables to pull; the
+  single-role tables (`na_regions`,
   `rbns`, `rna_compartments`, `dense_regions`, `partners`, `condensates`) are
   found automatically.
 - every resolved file is checked against the release's own `MD5SUMS`; a mismatch
