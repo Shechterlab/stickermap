@@ -519,7 +519,7 @@ def main(argv=None):
     p.set_defaults(fn=cmd_report)
     p = sub.add_parser("context-nucleic-acids",
                        help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
-    p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is single-stranded)")
+    p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is duplex unless --ss-dna)")
     p.add_argument("--max-windows", type=int, default=3, help="PDB windows per protein and kind (RNA, DNA)")
     p.add_argument("--min-len", type=int, default=8, help="shortest window kept (nt)")
     p.add_argument("--rbns-repeats", type=int, default=4, help="copies of the top 5-mer in a probe")

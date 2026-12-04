@@ -570,13 +570,19 @@ def isomeric_control_entities(entities: dict) -> tuple[dict, list[dict]]:
     for name, e in entities.items():
         if e["kind"] != "protein":
             continue
-        swapped = [{"pos": s["pos"], "type": ptm.isomeric(s["ccd"]), "_from": s["ccd"]}
-                   for s in e.get("ptms", []) if ptm.isomeric(s.get("ccd", ""))]
-        if not swapped:
+        # keep every PTM; swap only the isomeric ones, so the twin differs from the
+        # original in exactly one variable (SDMA<->ADMA) and stays a clean control
+        ptms_out, swaps = [], []
+        for s in e.get("ptms", []):
+            iso = ptm.isomeric(s.get("ccd", ""))
+            ptms_out.append({"pos": s["pos"], "type": iso or s["ccd"]})
+            if iso:
+                swaps.append(f"{s['pos']}:{s['ccd']}->{iso}")
+        if not swaps:
             continue
         tag = _safe(e.get("gene") or name)
         cname = f"{tag}_iso"
-        spec: dict = {"ptms": [{"pos": s["pos"], "type": s["type"]} for s in swapped]}
+        spec: dict = {"ptms": ptms_out}
         if e.get("uniprot"):
             spec["uniprot"] = e["uniprot"]          # re-resolves to the same construct
         else:
@@ -587,8 +593,8 @@ def isomeric_control_entities(entities: dict) -> tuple[dict, list[dict]]:
                 spec["domains"] = {d["name"]: {"range": [d["start"], d["end"]],
                                                "copies": d.get("copies", 1)} for d in e["domains"]}
         frag["proteins"][cname] = spec
-        swaps = ", ".join(f"{s['pos']}:{s['_from']}->{s['type']}" for s in swapped)
-        rows.append({"entity": cname, "source": name, "n_sites": len(swapped), "swaps": swaps})
+        rows.append({"entity": cname, "source": name, "n_sites": len(swaps),
+                     "swaps": ", ".join(swaps)})
     return ({"proteins": frag["proteins"]} if frag["proteins"] else {}), rows
 
 

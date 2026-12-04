@@ -309,7 +309,8 @@ def test_isomeric_control_entities_are_token_matched():
                   "idrs": [[1, 50]], "domains": []}}
     frag, rows = sitecontext.isomeric_control_entities(ents)
     twin = frag["proteins"]["P_iso"]
-    assert twin == {"uniprot": "P12345", "ptms": [{"pos": 10, "type": "DA2"}]}  # 2MR->DA2; NMM skipped
+    assert twin == {"uniprot": "P12345",
+                    "ptms": [{"pos": 10, "type": "DA2"}, {"pos": 20, "type": "NMM"}]}  # swap 2MR; keep NMM
     assert ptm.extra_tokens("2MR") == ptm.extra_tokens("DA2")                   # same token count
     assert rows[0]["swaps"] == "10:2MR->DA2" and rows[0]["n_sites"] == 1
     # no isomeric site -> nothing emitted

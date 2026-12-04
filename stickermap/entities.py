@@ -149,8 +149,10 @@ def attach_context(cfg: dict, ents: dict) -> None:
             sitecontext.merge_na_contacts(found, contacts.get(acc, {}))
         ent["context_sites"] = sorted(found, key=lambda x: (x["pos"], x["mark"]))
         ent["dense_regions"] = dense.get(acc, []) if acc else []
-        ent["na_regions"] = [r for r in na_regions.get(acc, []) if r["end"] <= len(ent["sequence"])] \
-            if acc else []
+        # regions carry no MD5; keep only those that fit the sequence we use (same
+        # release snapshot as the sites), as a coordinate sanity check
+        ent["na_regions"] = [r for r in na_regions.get(acc, [])
+                             if 1 <= r["start"] <= r["end"] <= len(ent["sequence"])] if acc else []
         ent["rbns"] = rbns.get(acc) if acc else None
         ent["rna_compartments"] = comps.get(acc, []) if acc else []
         ent["condensates"] = conds.get(acc, []) if acc else []
