@@ -121,17 +121,27 @@ CONTROL_COLS = ["entity", "source", "region", "composition", "sequence"]
 def cmd_controls(cfg, args):
     ents = entities.load(cfg)
     s2 = cfg["stage2"]
-    frag, rows = sitecontext.control_entities(ents, s2["tile_len"], s2["tile_step"], args.top2_frac)
+    if args.isomeric:
+        frag, rows = sitecontext.isomeric_control_entities(ents)
+        cols = ["entity", "source", "n_sites", "swaps"]
+        kind, how = "isomeric-PTM", ("screen them against the same partners (model methylarginine) "
+                                     "and compare to the SDMA/ADMA original: a token-matched switch test")
+    else:
+        frag, rows = sitecontext.control_entities(ents, s2["tile_len"], s2["tile_step"], args.top2_frac)
+        cols = CONTROL_COLS
+        kind, how = "composition-matched scramble", ("screen them against the same partners and "
+                                                     "compare scores to the real tile")
     clash = [r["entity"] for r in rows if r["entity"] in ents
              and ents[r["entity"]].get("sequence") != r["sequence"]]
     if clash:
         raise SystemExit(f"Entity name(s) already used with another sequence: {', '.join(clash)}")
-    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "control_entities.json"
+    default = "isomeric_control_entities.json" if args.isomeric else "control_entities.json"
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / default
     out.write_text(json.dumps(frag, indent=1))
-    write_tsv(out.with_suffix(".tsv"), rows, CONTROL_COLS)
-    print(f"Wrote {len(rows)} composition-matched control entities to {out}.")
-    print("Add it under 'include:' in the entities file, then re-run fetch; screen the scramble "
-          "entities against the same partners and compare scores to the real tile.")
+    write_tsv(out.with_suffix(".tsv"), rows, cols)
+    print(f"Wrote {len(rows)} {kind} control entities to {out}.")
+    if rows:
+        print(f"Add it under 'include:' in the entities file, then re-run fetch; {how}.")
 
 
 # Shell checks run after sourcing the site file. Each prints CHECK|name|status|detail.
@@ -417,6 +427,13 @@ def cmd_bench_compare(cfg, args):
           "benchmark cannot tell the weights apart.")
 
 
+def cmd_report(cfg, args):
+    from . import report
+    out = Path(cfg["workdir"]) / "REPORT.md"
+    out.write_text(report.build(cfg))
+    print(f"Wrote {out}")
+
+
 def cmd_score(cfg, args):
     stage = args.stage
     rows = _need(_stage_file(cfg, stage, "combos.tsv"), "Run pairs/tiles/sets first.")
@@ -494,8 +511,12 @@ def main(argv=None):
                        help="stage 0: composition-matched scramble entities for low-complexity tiles")
     p.add_argument("--top2-frac", type=float, default=0.7,
                    help="a tile is low-complexity if its two commonest residues cover this fraction")
+    p.add_argument("--isomeric", action="store_true",
+                   help="instead, emit isomeric-PTM twins (SDMA<->ADMA): a token-matched control")
     p.add_argument("--out", help="output JSON (default: <workdir>/control_entities.json)")
     p.set_defaults(fn=cmd_controls)
+    p = sub.add_parser("report", help="write work/REPORT.md: claim levels, empirical FDR, controls")
+    p.set_defaults(fn=cmd_report)
     p = sub.add_parser("context-nucleic-acids",
                        help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
     p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is single-stranded)")

@@ -552,6 +552,46 @@ def control_entities(entities: dict, tile_len: int, tile_step: int,
     return ({"proteins": frag["proteins"]} if frag["proteins"] else {}), rows
 
 
+def isomeric_control_entities(entities: dict) -> tuple[dict, list[dict]]:
+    """Token-matched isomeric-PTM twins: for each protein carrying an SDMA/ADMA
+    site, a copy with those sites switched to the other isomer.
+
+    SDMA (2MR) and ADMA (DA2) have the same formula and tokenise identically, so
+    reader-vs-SDMA against reader-vs-ADMA is a token-matched comparison: a score
+    difference is chemistry, not AF3's per-atom token confound. The twin is
+    reconstructed with the same construct (UniProt, or sequence + explicit
+    domains/IDRs) so it is tiled exactly like the original and the modified tiles
+    line up one to one. Screen it against the same partners (stage2.model_ptms
+    must model methylarginine).
+    """
+    from . import ptm
+    frag: dict[str, dict] = {"proteins": {}}
+    rows: list[dict] = []
+    for name, e in entities.items():
+        if e["kind"] != "protein":
+            continue
+        swapped = [{"pos": s["pos"], "type": ptm.isomeric(s["ccd"]), "_from": s["ccd"]}
+                   for s in e.get("ptms", []) if ptm.isomeric(s.get("ccd", ""))]
+        if not swapped:
+            continue
+        tag = _safe(e.get("gene") or name)
+        cname = f"{tag}_iso"
+        spec: dict = {"ptms": [{"pos": s["pos"], "type": s["type"]} for s in swapped]}
+        if e.get("uniprot"):
+            spec["uniprot"] = e["uniprot"]          # re-resolves to the same construct
+        else:
+            spec["sequence"] = e["sequence"]
+            if e.get("idrs"):
+                spec["idrs"] = [list(x) for x in e["idrs"]]
+            if e.get("domains"):
+                spec["domains"] = {d["name"]: {"range": [d["start"], d["end"]],
+                                               "copies": d.get("copies", 1)} for d in e["domains"]}
+        frag["proteins"][cname] = spec
+        swaps = ", ".join(f"{s['pos']}:{s['_from']}->{s['type']}" for s in swapped)
+        rows.append({"entity": cname, "source": name, "n_sites": len(swapped), "swaps": swaps})
+    return ({"proteins": frag["proteins"]} if frag["proteins"] else {}), rows
+
+
 def nucleic_acid_entities(entities: dict, kinds: set[str], max_windows: int, min_len: int,
                           rbns_repeats: int, duplex_dna: bool = True) -> tuple[dict, list[dict]]:
     """RNA/DNA entities built from each protein's own nucleic-acid data.

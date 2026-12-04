@@ -67,3 +67,15 @@ def check_parent(code: str, residue: str, where: str) -> None:
 
 def extra_tokens(code: str) -> int:
     return (PROTEIN_CCD.get(code) or NA_CCD[code])[1] - 1
+
+
+# Modifications that are isomers of each other: same chemical formula, so AF3
+# tokenises them to the same count. A reader-vs-X / reader-vs-isomer comparison
+# is therefore token-matched, the clean control for a PTM-discrimination claim.
+# SDMA and ADMA are both C8H18N4O2 dimethylarginines (13 tokens); MMA is not.
+_ISOMERS = {"2MR": "DA2", "DA2": "2MR"}
+
+
+def isomeric(code: str) -> str | None:
+    """The token-matched isomeric CCD (SDMA<->ADMA), or None if there is none."""
+    return _ISOMERS.get(code)

@@ -19,3 +19,5 @@ $S score --stage 3
 $S bench-prepare --file benchmark.tsv;  ../tools/run_local.sh work benchmark
 $S bench-score          # add --apply to use calibrated thresholds (needs a real benchmark)
 $S submit --step s1     # prints the submission (site: mock = local; site: einstein = sbatch)
+$S controls --isomeric   # token-matched SDMA/ADMA control entities (if any methylarginine sites)
+$S report                # work/REPORT.md: claim levels, empirical FDR, controls checklist

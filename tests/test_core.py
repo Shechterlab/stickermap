@@ -300,3 +300,46 @@ def test_score_sets_forwards_entities(tmp_path, monkeypatch):
     combo = {"job": "j", "units": "H:1-100:unmod;dna:site;D:1-40:unmod", "expectation": "co-bind"}
     sites_mod.score_sets(cfg, [combo], {"H": {}, "site": {}, "D": {}})
     assert seen["entities"] == {"H": {}, "site": {}, "D": {}}   # entities reach Prediction/chain_ids
+
+
+def test_isomeric_control_entities_are_token_matched():
+    from stickermap import sitecontext, ptm
+    ents = {"P": {"kind": "protein", "sequence": "M" * 50, "uniprot": "P12345",
+                  "ptms": [{"pos": 10, "ccd": "2MR"}, {"pos": 20, "ccd": "NMM"}],
+                  "idrs": [[1, 50]], "domains": []}}
+    frag, rows = sitecontext.isomeric_control_entities(ents)
+    twin = frag["proteins"]["P_iso"]
+    assert twin == {"uniprot": "P12345", "ptms": [{"pos": 10, "type": "DA2"}]}  # 2MR->DA2; NMM skipped
+    assert ptm.extra_tokens("2MR") == ptm.extra_tokens("DA2")                   # same token count
+    assert rows[0]["swaps"] == "10:2MR->DA2" and rows[0]["n_sites"] == 1
+    # no isomeric site -> nothing emitted
+    assert sitecontext.isomeric_control_entities(
+        {"Q": {"kind": "protein", "sequence": "M", "ptms": [{"pos": 1, "ccd": "SEP"}]}})[0] == {}
+
+
+def test_report_claims_fdr_and_controls(tmp_path):
+    from stickermap import report
+    from stickermap.common import write_tsv
+    cfg = _merge(DEFAULTS, {"workdir": str(tmp_path),
+                            "stage1": {"metric": "iptm", "threshold": 0.5}})
+    (tmp_path / "entities.json").write_text(json.dumps(
+        {"A": {"kind": "protein"}, "A_scr_1_40": {"kind": "protein"}, "B_iso": {"kind": "protein"}}))
+    s1 = [{"selection": "prior", "hit": "True"}, {"selection": "prior", "hit": "True"},
+          {"selection": "prior", "hit": "False"}, {"selection": "prior", "hit": "False"},
+          {"selection": "random", "hit": "True"}, {"selection": "random", "hit": "False"},
+          {"selection": "random", "hit": "False"}, {"selection": "random", "hit": "False"}]
+    d = tmp_path / "stage1"
+    d.mkdir()
+    write_tsv(d / "scores.tsv", s1, ["selection", "hit"])
+    write_tsv((tmp_path / "stage2"), [], []) if False else None
+    s2d = tmp_path / "stage2"
+    s2d.mkdir()
+    write_tsv(s2d / "scores.tsv", [{"state": "mod", "delta_mod": "0.1", "units": "A:1-40:mod;B_iso"}],
+              ["state", "delta_mod", "units"])
+    text = report.build(cfg)
+    assert "Stage 1: Direct-interaction screen" in text and "8 jobs scored, 3 hit" in text
+    # prior hit rate 0.5, random hit rate 0.25 -> FDR ~0.5
+    assert "Estimated FDR among prior hits ≈ 0.50" in text
+    assert "scramble" in text and "yes" in text        # A_scr_* detected
+    assert "isomeric" in text                           # B_iso detected
+    assert "NOT affinity" not in text                   # (sanity: no stray text)

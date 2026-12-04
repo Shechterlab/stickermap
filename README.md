@@ -312,6 +312,14 @@ the real tile -- a hit that survives the scramble is sequence-specific, not a
 composition artefact. The fixed decoy repeat (GA20 in `examples/nucleolus.json`)
 is a second control.
 
+`controls --isomeric` writes the token-matched PTM control: for every protein
+carrying an SDMA (2MR) or ADMA (DA2) site it emits a twin with those sites
+switched to the other isomer. SDMA and ADMA have the same formula and tokenise
+identically, so comparing a reader against the two is a clean switch test, free
+of the token confound that makes a modified-vs-unmodified `delta_mod` hard to
+read. The twin reuses the original's construct (same UniProt, or sequence plus
+domains/IDRs), so its tiles line up with the original's one to one.
+
 ### Provenance: PTM_Pipeline release and PTMcontext
 
 `site_context.release: <dir>` points at a PTM_Pipeline release (the folder with
@@ -370,6 +378,19 @@ Delete `work/calibration.json` to go back to `config.yaml`. A threshold is
 only written when the stage has at least `benchmark.min_per_class` positives
 and decoys. Precision depends on the decoy-to-positive ratio in your file, so
 keep that ratio close to what you expect in the screen.
+
+## Report
+
+`report` writes `work/REPORT.md`: per stage, the number of jobs and hits with a
+fixed, conservative statement of what that stage's scores do and do not support
+(interaction detection and site localisation are hypothesis generation; a
+PTM-switch `delta_mod` and protein-RNA are leads needing wet-lab tests; stage 3
+is geometric, not cellular, valency). When stage 0 was run in `mode: prior`, it
+adds an **empirical FDR** from the unbiased random control set (background hit
+rate / prior hit rate, with the counts). It lists which controls are present
+(scramble, unmodified twin, token-matched isomeric) and, if `run.json` exists,
+the PTM_Pipeline release and UniProt snapshot behind the sites. The point is
+that a conclusion copied out of stickermap carries its caveats with it.
 
 ## Known limits of this skeleton
 
