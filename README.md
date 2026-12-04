@@ -238,18 +238,30 @@ contact as well as a protein-protein one. For a protein facing an RNA/DNA,
 `na_regions_x/_y` list the PDB nucleic-acid-contacting regions the footprint
 overlaps.
 
-The tables use the PTM_Pipeline release layout (columns are read from the
-header, so any table with the same columns works):
+The simplest way to supply the tables is to point `release` at a PTM_Pipeline
+release directory (see [Provenance](#provenance-ptm_pipeline-release-and-ptmcontext)):
+
+```yaml
+site_context:
+  release: ../PTM_Pipeline/releases/v1.8.0   # resolves the tables below by role
+  release_marks: [methylarginine, phosphorylation]
+  readers: examples/readers.tsv              # not in the release: give it explicitly
+```
+
+Or list each table (same PTM_Pipeline release layout; columns are read from the
+header, so any table with the same columns works, and an explicit path here
+overrides the release):
 
 ```yaml
 site_context:
   tables: [human_methylarginine_sites_v1.8.0.tsv, human_phosphorylation_sites_v1.8.0.tsv]
   dense_regions: analyses/clustering/arg_methyl_multiscale_density_significant_regions.tsv
   readers: examples/readers.tsv          # reader classes by gene or InterPro domain
-  condensates: cdcode_condensate_members.tsv
+  condensates: human_methylarginine_proteins_v1.8.0.tsv   # per-protein membership column
   partners: supporting/protein_partners_v1.8.0.tsv
   na_contacts: [supporting/methylarginine_nucleic_acid_contacts_v1.8.0.tsv,
-                supporting/methylarginine_nucleic_acid_near_sites_v1.8.0.tsv]
+                supporting/methylarginine_nucleic_acid_near_sites_v1.8.0.tsv,
+                supporting/methylarginine_nucleic_acid_proximal_sites_v1.8.0.tsv]
   na_regions: supporting/nucleic_acid_regions_v1.8.0.tsv
   rbns: supporting/rna_bind_n_seq_v1.8.0.tsv
   rna_compartments: supporting/eclip_rna_compartments_v1.8.0.tsv
@@ -257,11 +269,15 @@ site_context:
 
 Sites are checked against the sequence stickermap uses (the table's MD5 when
 present, and the residue letter); mismatches are dropped with a warning.
-Methylarginine states map to CCD as Rme2s -> 2MR, Rme2a -> DA2, Rme1 -> NMM; a
-dimethylarginine of unknown type uses `site_context.rme2_default`. In
-PTM_Pipeline v1.8.0 only ~180 of 11,632 methylarginine sites carry an
-ADMA/SDMA call, so most dimethyl sites take the default. Ubiquitination and
-SUMOylation are annotation only.
+Methylarginine states map to CCD as Rme2s -> 2MR (SDMA), Rme2a -> DA2 (ADMA),
+Rme1 -> NMM (MMA); an Rme2 of unknown type uses `site_context.rme2_default`,
+while sites of unknown or mixed degree (`Rme`, `Rme1_Rme2`) are carried as
+annotation and never modelled. The default `rme2_default` is `DA2` (ADMA, the
+type-I PRMT product); **set it to `2MR` for symmetric-reader screens** — SMN and
+SND1 Tudor domains and the Sm proteins read SDMA, not ADMA. Ubiquitination and
+SUMOylation are annotation only. CD-CODE membership in the release comes from
+the methylarginine proteins table and so covers methylated proteins only; for
+all proteins, give `condensates` a CD-CODE member export explicitly.
 
 The context also narrows the funnel:
 
@@ -295,6 +311,29 @@ under `include:`, screen them against the same partners, and compare scores to
 the real tile -- a hit that survives the scramble is sequence-specific, not a
 composition artefact. The fixed decoy repeat (GA20 in `examples/nucleolus.json`)
 is a second control.
+
+### Provenance: PTM_Pipeline release and PTMcontext
+
+`site_context.release: <dir>` points at a PTM_Pipeline release (the folder with
+`release.json` and `MD5SUMS`). stickermap then resolves each table by role,
+rather than by hand-set paths:
+
+- `release_marks` (default `[methylarginine]`) chooses which site tables and
+  nucleic-acid contact tables to pull; the single-role tables (`na_regions`,
+  `rbns`, `rna_compartments`, `dense_regions`, `partners`, `condensates`) are
+  found automatically.
+- every resolved file is checked against the release's own `MD5SUMS`; a mismatch
+  is fatal, a file missing from `MD5SUMS` is used with a warning.
+- `fetch` writes `work/run.json` recording the release version, date, code
+  commit, the UniProt snapshot the release was built on, and the MD5 of every
+  table used — so a screen's provenance travels with its outputs.
+- an explicit path for any role overrides the release, keeping provenance on the
+  rest.
+
+`site_context.pin: <ptmcontext>/data_pin.json` (optional) names the
+PTMcontext-pinned release; stickermap warns if the release directory's version
+differs from the pin, which is how a stale pin is caught (the shipped
+`data_pin.json` is v1.6.0, while the current release is v1.8.0).
 
 ## Benchmark: calibrating thresholds
 

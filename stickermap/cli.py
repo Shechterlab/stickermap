@@ -63,6 +63,13 @@ def cmd_fetch(cfg, args):
                       f" reader={'yes' if e['reader_of'] else 'no'}")
         print(f"{name:14s} {e['kind']:8s} len={len(e['sequence']):5d} {extra}")
     write_tsv(Path(cfg["workdir"]) / "context.tsv", context_rows(ents), CONTEXT_COLS)
+    prov = cfg["site_context"].get("_provenance")
+    if prov:
+        (Path(cfg["workdir"]) / "run.json").write_text(json.dumps(
+            {"ptm_pipeline_release": prov, "stickermap_model": cfg["af3"]["model"]}, indent=1))
+        print(f"PTM_Pipeline release {prov['version']} "
+              f"(UniProt {prov['uniprot_snapshot']}), {len(prov['files'])} tables checked by MD5; "
+              f"provenance in {Path(cfg['workdir']) / 'run.json'}")
 
 
 def cmd_context_priors(cfg, args):

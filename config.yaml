@@ -41,19 +41,21 @@ score:  {contact_prob: 0.5, pae_cutoff: 10.0}
 
 # Optional. Carry known PTM and nucleic-acid sites as modulators, gate the
 # funnel, and build priors. See README "Site context". All paths relative here.
+# Simplest: point `release` at a PTM_Pipeline release and let it resolve the
+# tables by role, checking each against the release's MD5SUMS (README "Provenance").
 # site_context:
-#   tables: []                       # PTM site tables (PTM_Pipeline release schema)
-#   dense_regions: null              # methyl-dense regions table
+#   release: ../PTM_Pipeline/releases/v1.8.0   # resolves the tables below by role
+#   pin: ../ptmcontext/data_pin.json           # optional: warn if its version differs
+#   release_marks: [methylarginine]  # marks to pull from the release (site + NA-contact tables)
 #   readers: examples/readers.tsv    # reader classes by gene or InterPro domain
-#   condensates: null                # CD-CODE membership (uniprot, condensate, role, confidence)
-#   partners: null                   # protein partner table with string_score
-#   na_contacts: []                  # <mark>_nucleic_acid_contacts / _near_sites tables
-#   na_regions: null                 # nucleic_acid_regions table
-#   rbns: null                       # rna_bind_n_seq table
-#   rna_compartments: null           # eclip_rna_compartments table
 #   model_marks: [methylarginine]    # marks whose sites may be modelled as residues
-#   rme2_default: DA2                # CCD for a dimethylarginine of unknown type
+#   rme2_default: DA2                # CCD for an Rme2 of unknown type (ADMA). Symmetric-reader
+#                                    # screens (SMN/SND1 Tudor, Sm proteins) should set 2MR (SDMA).
+#                                    # Rme1/Rme2-mixed and unknown-degree sites are never modelled.
 #   window: 5                        # residues either side of a footprint counted as modulators
+#   # Or give each table an explicit path (overrides the release):
+#   # tables: []          dense_regions: null   condensates: null   partners: null
+#   # na_contacts: []     na_regions: null      rbns: null          rna_compartments: null
 benchmark:
   target_precision: 0.9               # threshold = most permissive cutoff reaching this
   min_per_class: 5                    # positives and decoys needed before a threshold is usable

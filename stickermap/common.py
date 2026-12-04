@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import sys
 import copy
 import json
 import re
@@ -37,7 +38,10 @@ DEFAULTS = {
     "score": {"contact_prob": 0.5, "pae_cutoff": 10.0},
     "benchmark": {"target_precision": 0.9, "min_per_class": 5},
     "site_context": {
-        "tables": [],              # PTM site tables (PTM_Pipeline release schema)
+        "release": None,           # a PTM_Pipeline release directory: resolve tables by role + MD5
+        "pin": None,               # optional PTMcontext data_pin.json, to flag a version mismatch
+        "release_marks": ["methylarginine"],  # marks to pull from the release (site + NA-contact tables)
+        "tables": [],              # PTM site tables (PTM_Pipeline release schema); override the release
         "dense_regions": None,     # methyl-dense regions table (PTM_Pipeline clustering analysis)
         "readers": None,           # reader catalogue TSV (see examples/readers.tsv)
         "condensates": None,       # CD-CODE membership table with roles and confidence
@@ -131,8 +135,31 @@ def load_config(path: str | Path, model: str | None = None) -> dict:
                 "rna_compartments"):
         if sc.get(key):
             sc[key] = str((root / sc[key]).resolve())
+    if sc.get("release"):
+        _apply_release(sc, root, lambda m: print(m, file=sys.stderr))
     apply_calibration(cfg)
     return cfg
+
+
+def _apply_release(sc: dict, root: Path, warn) -> None:
+    """Fill unset table paths from a PTM_Pipeline release, with MD5 provenance.
+
+    Explicit paths already in the config are left untouched; only roles the user
+    did not set are resolved from the release. Provenance is stashed under
+    ``_provenance`` for ``fetch`` to write to run.json.
+    """
+    from .release import Release
+    rel = Release(str((root / sc["release"]).resolve()),
+                  pin=str((root / sc["pin"]).resolve()) if sc.get("pin") else None, warn=warn)
+    marks = sc.get("release_marks") or []
+    if not sc["tables"]:
+        sc["tables"] = rel.site_tables(marks)
+    if not sc["na_contacts"]:
+        sc["na_contacts"] = rel.na_contact_tables(marks)
+    for role in ("dense_regions", "condensates", "partners", "na_regions", "rbns", "rna_compartments"):
+        if not sc.get(role):
+            sc[role] = rel.single(role)
+    sc["_provenance"] = rel.provenance()
 
 
 def apply_calibration(cfg: dict) -> None:

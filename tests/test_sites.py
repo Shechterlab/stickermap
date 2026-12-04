@@ -251,3 +251,85 @@ def test_compare_identical_and_shifted():
     summ, lad, _ = benchmark.compare(rows, flipped, n_boot=200)
     iptm = next(r for r in summ if r["metric"] == "iptm")
     assert iptm["auroc_ref"] == 1.0 and iptm["auroc_alt"] == 0.0 and iptm["delta_ci_high"] < 0
+
+
+# ---- PTM_Pipeline release resolution + provenance -----------------------------------
+
+def _fake_release(tmp_path):
+    """A tiny stand-in PTM_Pipeline release with real-shaped filenames and MD5SUMS."""
+    import hashlib
+    r = tmp_path / "rel" / "v9.9.9"
+    (r / "supporting").mkdir(parents=True)
+    (r / "analyses" / "clustering").mkdir(parents=True)
+    files = {
+        "human_methylarginine_sites_v9.9.9.tsv": "uniprot_accession\tposition\tmethyl_state\n",
+        "human_phosphorylation_sites_v9.9.9.tsv": "canonical_UniProtAC\tposition\tresidue\tmark\n",
+        "supporting/nucleic_acid_regions_v9.9.9.tsv": "uniprot_accession\tstart\tend\tnucleic_acid\n",
+        "supporting/rna_bind_n_seq_v9.9.9.tsv": "uniprot_accession\ttop_5mers\n",
+        "supporting/eclip_rna_compartments_v9.9.9.tsv":
+            "uniprot_accession\tcompartment\tgathers\tq\todds_ratio\n",
+        "supporting/protein_partners_v9.9.9.tsv": "uniprot_accession\tpartner_accession\tstring_score\n",
+        "supporting/methylarginine_nucleic_acid_contacts_v9.9.9.tsv": "site_id\tnucleic_acid\n",
+        "supporting/methylarginine_nucleic_acid_near_sites_v9.9.9.tsv": "site_id\tnucleic_acid\n",
+        "supporting/methylarginine_nucleic_acid_proximal_sites_v9.9.9.tsv": "site_id\tnucleic_acid\n",
+        "analyses/clustering/arg_methyl_multiscale_density_significant_regions.tsv":
+            "canonical_UniProtAC\tbest_window_start\tbest_window_end\tq_value\n",
+        "human_methylarginine_proteins_v9.9.9.tsv": "uniprot_accession\tcondensates\n",
+    }
+    lines = []
+    for rel, body in files.items():
+        (r / rel).write_text(body)
+        lines.append(f"{hashlib.md5(body.encode()).hexdigest()}  {rel}")
+    (r / "MD5SUMS").write_text("\n".join(lines) + "\n")
+    (r / "release.json").write_text(json.dumps({
+        "version": "v9.9.9", "release_date": "2026-01-01", "repository": "x/PTM_Pipeline",
+        "release_code_commit": "abc123", "sources": {"ref": {"fasta": "x/uniprot_human_2099_01.fasta"}}}))
+    return r
+
+
+def test_release_resolves_tables_and_records_provenance(tmp_path):
+    r = _fake_release(tmp_path)
+    cfg = load_config(_cfg(tmp_path, f"site_context:\n  release: {r}\n"
+                                     f"  release_marks: [methylarginine, phosphorylation]\n"))
+    sc = cfg["site_context"]
+    assert [os.path.basename(t) for t in sc["tables"]] == [
+        "human_methylarginine_sites_v9.9.9.tsv", "human_phosphorylation_sites_v9.9.9.tsv"]
+    assert len(sc["na_contacts"]) == 3 and os.path.basename(sc["na_regions"]).startswith("nucleic_acid")
+    assert os.path.basename(sc["dense_regions"]) == "arg_methyl_multiscale_density_significant_regions.tsv"
+    prov = sc["_provenance"]
+    assert prov["version"] == "v9.9.9" and prov["uniprot_snapshot"] == "uniprot_human_2099_01"
+    assert len(prov["files"]) == len(sc["tables"]) + len(sc["na_contacts"]) + 6  # + single-file roles
+
+
+def test_release_explicit_path_overrides(tmp_path):
+    r = _fake_release(tmp_path)
+    mine = tmp_path / "mine_rbns.tsv"
+    mine.write_text("uniprot_accession\ttop_5mers\n")
+    cfg = load_config(_cfg(tmp_path, f"site_context:\n  release: {r}\n  rbns: {mine}\n"))
+    assert cfg["site_context"]["rbns"] == str(mine)        # explicit path wins over the release
+
+
+def test_release_bad_md5_is_fatal(tmp_path):
+    r = _fake_release(tmp_path)
+    (r / "supporting" / "rna_bind_n_seq_v9.9.9.tsv").write_text("tampered\n")
+    with pytest.raises(SystemExit, match="MD5"):
+        load_config(_cfg(tmp_path, f"site_context:\n  release: {r}\n"))
+
+
+def test_release_pin_mismatch_warns_not_fatal(tmp_path, capsys):
+    r = _fake_release(tmp_path)
+    pin = tmp_path / "data_pin.json"
+    pin.write_text(json.dumps({"release": "v1.6.0"}))
+    load_config(_cfg(tmp_path, f"site_context:\n  release: {r}\n  pin: {pin}\n"))
+    assert "v1.6.0" in capsys.readouterr().err        # warned, but load succeeded
+
+
+def test_release_loaders_accept_resolved_files(tmp_path):
+    from stickermap import sitecontext
+    r = _fake_release(tmp_path)
+    cfg = load_config(_cfg(tmp_path, f"site_context:\n  release: {r}\n"))
+    sc = cfg["site_context"]
+    # the resolved files have the columns the loaders require (no silent-empty, no crash)
+    assert sitecontext.load_rbns(sc["rbns"], {"X"}) == {}
+    assert sitecontext.load_na_regions(sc["na_regions"], {"X"}) == {}
+    assert sitecontext.load_rna_compartments(sc["rna_compartments"], {"X"}, 0.05) == {}
