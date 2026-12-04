@@ -45,6 +45,9 @@ $S smoke --run            # 2 MSA-free jobs: runtime + GPU + weights, end to end
 $S smoke --check          # after the jobs finish
 ```
 
+Add `--model af3_la` to any command to use the AF3 Leaving Atom weights instead
+(see [Model weights](#model-weights-af3-and-af3-leaving-atom)).
+
 `preflight --no-run` skips starting the container (login nodes with limits).
 Then the screen:
 
@@ -120,6 +123,42 @@ the [AF3 README](https://github.com/google-deepmind/alphafold3#obtaining-model-p
 The weights are for non-commercial use under Google DeepMind's
 [terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md);
 read them before downloading.
+
+### Model weights: AF3 and AF3 Leaving Atom
+
+`af3.model` (or `--model` on any command) picks the weights: `af3` (default) or
+`af3_la`, the AlphaFold 3 Leaving Atom parameters that DeepMind released with
+[AlphaProtein Novo](https://github.com/google-deepmind/alphaprotein-novo). The
+documented purpose of AF3-LA is better handling of leaving atoms, i.e. covalent
+intermediates and glycans; the AF3 README recommends running it with
+`--fix_standalone_glycans=true`, which `site/af3_run.sh` passes (override with
+`AF3_LA_FLAGS`). DeepMind documents nothing about modified polymer residues such as
+methylarginine, so whether AF3-LA changes PTM modelling is an open question that
+`bench-compare` tests rather than an expectation.
+
+- Weights: point `AF3_MODELS_LA` (Einstein: `AF3_MODEL_DIR_LA`) at a directory
+  holding only `af3_leaving_atom.bin`; AF3 loads the single model file in a
+  directory and refuses two. `tools/fetch_weights.sh --variant af3_la DIR` fetches
+  it (same terms of use as `af3.bin`). It is not known to be under `/public` at
+  Einstein.
+- Runs under `af3_la` go to their own directories (`work/stage1_af3_la/`,
+  `work/benchmark_af3_la/`, `calibration_af3_la.json`); MSAs and entities are
+  shared, so nothing is recomputed or overwritten.
+- `preflight --model af3_la` checks the directory and that the AF3 build knows
+  `--fix_standalone_glycans` (older builds do not).
+- Comparison on a benchmark (example: `benchmarks/kd_ladder_liu2012`):
+
+```bash
+S="python -m stickermap -c config.yaml"
+$S bench-prepare --file benchmark.tsv && $S submit --step bench --run   # af3
+$S --model af3_la bench-prepare --file benchmark.tsv && $S --model af3_la submit --step bench --run
+$S bench-score && $S --model af3_la bench-score     # after both finish
+$S bench-compare                                     # af3_la - af3, paired bootstrap CIs
+```
+
+`work/benchmark_compare_af3_vs_af3_la/` holds `summary.tsv` (AUROC per stage and
+metric, delta and 95% CI), `ladder.tsv` (c-index, overall and same-modification
+pairs) and `paired.tsv` (every job's metrics under both weights).
 
 The old `slurm:` config section and `slurm/env.sh`, `slurm/env_mock.sh` still
 work (they now point into `site/`); `partition` is read as `queue`.

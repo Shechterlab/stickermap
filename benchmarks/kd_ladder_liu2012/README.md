@@ -73,3 +73,22 @@ $S bench-score
 - **Peptides, not proteins.** The 8–16-residue peptides are shorter than
   stickermap's 40-residue tiles. Do not use `bench-score --apply` on this
   benchmark alone to set stage 2 thresholds.
+
+## Comparing AF3 and AF3 Leaving Atom weights
+
+Run the benchmark twice, once per weight set, then compare (top-level README,
+"Model weights"):
+
+```bash
+$S --model af3_la bench-prepare --file benchmark.tsv && $S --model af3_la submit --step bench --run
+$S --model af3_la bench-score
+$S bench-compare          # work/benchmark_compare_af3_vs_af3_la/
+```
+
+What it can and cannot show. The paired bootstrap CIs resample these 22 jobs,
+so with ~27 (SMN1) and ~45 (SND1) comparable pairs only a large change in
+c-index will exclude zero. A CI spanning zero means "no detectable difference on
+this benchmark", not "no difference". The training-set overlap above applies to
+both weight sets equally (AF3-LA is a fine-tune of AF3). DeepMind documents
+AF3-LA for leaving atoms in covalent intermediates and glycans, not for modified
+polymer residues; any effect on methylarginine is what this run measures.

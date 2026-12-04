@@ -11,7 +11,7 @@ writing a submit command, not changing the pipeline.
   local     run the tasks one after another here (workstation, cloud VM, dry run)
   template  a command with {placeholders}; ``cluster.template`` is one string or
             {msa: ..., infer: ...}. Placeholders: name n last max_parallel queue
-            cpus mem mem_gb time time_hm gpus logs script tasks mode outdir env.
+            cpus mem mem_gb time time_hm gpus logs script tasks mode outdir env model.
             n counts tasks (for schedulers whose arrays start at 1); last = n-1
             (for arrays from 0). See site/examples/ for PBS Pro, LSF and SGE.
 """
@@ -60,7 +60,8 @@ def _fields(cfg: dict, step: str, name: str, tasks: Path, mode: str, outdir: Pat
             "mem_gb": mem_gb(res.get("mem", "8G")), "time": res.get("time", "01:00:00"),
             "time_hm": time_hm(res.get("time", "01:00:00")), "gpus": res.get("gpus", 0),
             "logs": str(logs), "script": str(TASK_SCRIPT), "tasks": str(tasks), "mode": mode,
-            "outdir": str(outdir), "env": cfg["cluster"]["env"]}
+            "outdir": str(outdir), "env": cfg["cluster"]["env"],
+            "model": cfg["af3"].get("model", "af3")}
 
 
 def slurm_command(f: dict, res: dict) -> list[str]:
@@ -74,7 +75,7 @@ def slurm_command(f: dict, res: dict) -> list[str]:
     elif int(f["gpus"] or 0) > 0:
         cmd.append(f"--gres=gpu:{f['gpus']}")
     cmd += [str(x) for x in res.get("extra") or []]   # e.g. --account=lab, --qos=normal
-    return cmd + [f["script"], f["tasks"], f["mode"], f["outdir"]]
+    return cmd + [f["script"], f["tasks"], f["mode"], f["outdir"], f["model"]]
 
 
 def template_command(template, step: str, f: dict) -> str:
@@ -93,7 +94,7 @@ def template_command(template, step: str, f: dict) -> str:
 def run_local(f: dict) -> None:
     for i in range(f["n"]):
         env = dict(os.environ, STICKERMAP_TASK_ID=str(i), AF3_ENV=f["env"])
-        subprocess.run(["bash", f["script"], f["tasks"], f["mode"], f["outdir"]],
+        subprocess.run(["bash", f["script"], f["tasks"], f["mode"], f["outdir"], f["model"]],
                        env=env, check=True, stdout=subprocess.DEVNULL)
 
 

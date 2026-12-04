@@ -10,7 +10,7 @@ from __future__ import annotations
 import itertools
 from pathlib import Path
 
-from .common import Unit, job_name, parse_ranges, ranges_str
+from .common import Unit, job_name, parse_ranges, ranges_str, run_dir
 from .score import Prediction, passes
 
 SET_COLS = ["job", "units", "hub", "hub_unit", "partner_1", "partner_2", "expectation",
@@ -113,7 +113,7 @@ def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
 
 
 def score_sets(cfg: dict, combos: list[dict]) -> tuple[list[dict], int]:
-    out_dir = Path(cfg["workdir"]) / "stage3" / "outputs"
+    out_dir = run_dir(cfg, "stage3") / "outputs"
     st = cfg["stage3"]
     rows, missing = [], 0
     for combo in combos:

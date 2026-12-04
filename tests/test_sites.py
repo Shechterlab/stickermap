@@ -70,8 +70,8 @@ def test_slurm_command(tmp_path, capsys):
     cmd = shlex.split(capsys.readouterr().out.strip())
     assert cmd[0] == "sbatch" and "--array=0-2%20" in cmd and "--gres=gpu:1" in cmd
     assert "--partition=gpu" in cmd and "--account=lab" in cmd
-    assert cmd[-4:] == [str(scheduler.TASK_SCRIPT), str(tmp_path / "tasks.txt"), "infer",
-                        str(tmp_path / "out")]
+    assert cmd[-5:] == [str(scheduler.TASK_SCRIPT), str(tmp_path / "tasks.txt"), "infer",
+                        str(tmp_path / "out"), "af3"]
     assert f"--export=ALL,AF3_ENV={ROOT / 'site' / 'einstein.sh'}" in cmd
     # msa step: no GPU request; raw gres wins over gpus
     scheduler.submit(cfg, "msa", "af3_msa", _tasks(tmp_path), "msa", tmp_path / "out",
@@ -179,3 +179,75 @@ def test_preflight_fails_when_site_file_aborts(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["-c", str(cfg), "preflight", "--no-run"])
     assert exc.value.code == 1
+
+
+# ---- AF3 Leaving Atom weights -------------------------------------------------------
+
+def test_model_override_and_dirs(tmp_path):
+    from stickermap.common import calibration_path, run_dir
+    cfg = load_config(_cfg(tmp_path, ""))
+    assert cfg["af3"]["model"] == "af3" and run_dir(cfg, "stage1").name == "stage1"
+    la = load_config(_cfg(tmp_path, ""), model="af3_la")
+    assert run_dir(la, "stage1").name == "stage1_af3_la"
+    assert calibration_path(la).name == "calibration_af3_la.json"
+    with pytest.raises(SystemExit, match="af3.model"):
+        load_config(_cfg(tmp_path, "af3: {model: af2}\n"))
+
+
+def test_af3_run_la_weights_and_flag(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "singularity").write_text('#!/bin/bash\necho singularity "$@"\n')
+    (stub / "singularity").chmod(0o755)
+    base = (f"export PATH={stub}:$PATH AF3_MODELS={tmp_path}/std AF3_MODELS_LA={tmp_path}/la "
+            f"AF3_DB={tmp_path}/db AF3_WORK={tmp_path} AF3_SIF=/img.sif; source {ROOT}/site/af3_run.sh; ")
+    run = lambda extra: subprocess.run(["bash", "-c", base + extra + "af3_run --x"],  # noqa: E731
+                                       capture_output=True, text=True)
+    std = run("AF3_VARIANT=af3 ").stdout
+    assert f"{tmp_path}/std:/root/models" in std and "fix_standalone_glycans" not in std
+    la = run("AF3_VARIANT=af3_la ").stdout
+    assert f"{tmp_path}/la:/root/models" in la and "--fix_standalone_glycans=true" in la
+    assert "fix_standalone" not in run("AF3_VARIANT=af3_la AF3_LA_FLAGS= ").stdout
+    missing = run("unset AF3_MODELS_LA; AF3_VARIANT=af3_la ")
+    assert missing.returncode == 2 and "AF3_MODELS_LA" in missing.stderr
+
+
+def test_task_script_passes_model(tmp_path):
+    env_file = tmp_path / "echo.sh"
+    env_file.write_text('af3_run() { echo "RUN $AF3_VARIANT"; }\n')
+    env = dict(os.environ, STICKERMAP_TASK_ID="0", AF3_ENV=str(env_file))
+    out = subprocess.run(["bash", str(scheduler.TASK_SCRIPT), str(_tasks(tmp_path)), "infer",
+                          str(tmp_path / "w" / "s" / "outputs"), "af3_la"],
+                         env=env, capture_output=True, text=True, check=True).stdout
+    assert "RUN af3_la" in out
+
+
+def test_preflight_la_checks_weights_dir(tmp_path):
+    std, la = tmp_path / "std", tmp_path / "la"
+    std.mkdir(); la.mkdir()
+    (std / "af3.bin").write_text("x")
+    (la / "af3_leaving_atom.bin").write_text("x")
+    env = tmp_path / "site.sh"
+    env.write_text(f"AF3_RUNTIME=native AF3_ENTRY=true AF3_MODELS={std} AF3_MODELS_LA={la} "
+                   f"AF3_DB={tmp_path}\nsource {ROOT}/site/af3_run.sh\n")
+    cfg = _cfg(tmp_path, f"cluster: {{env: {env}, scheduler: local}}\n")
+    main(["-c", str(cfg), "--model", "af3_la", "preflight", "--no-run"])
+    (la / "af3.bin").write_text("x")          # two models in one directory: AF3 refuses
+    with pytest.raises(SystemExit):
+        main(["-c", str(cfg), "--model", "af3_la", "preflight", "--no-run"])
+
+
+def test_compare_identical_and_shifted():
+    from stickermap import benchmark
+    rows = [{"job": f"j{i}", "label": "positive" if i < 6 else "decoy", "stage": "2",
+             "series": "S", "kd_um": str(10 * (i + 1)), "note": "", "mod_tokens": 12,
+             **{m: str(1 - i / 20) for m in benchmark.METRICS}} for i in range(12)]
+    for r in rows:
+        r["pae_min"] = str(1 + int(r["job"][1:]))
+    summ, lad, paired = benchmark.compare(rows, rows, n_boot=200)
+    assert all(r["delta"] == 0 for r in summ) and all(r["delta"] == 0 for r in lad)
+    assert len(paired) == 12 and paired[0]["iptm_delta"] == 0
+    flipped = [dict(r, iptm=str(1 - float(r["iptm"]))) for r in rows]
+    summ, lad, _ = benchmark.compare(rows, flipped, n_boot=200)
+    iptm = next(r for r in summ if r["metric"] == "iptm")
+    assert iptm["auroc_ref"] == 1.0 and iptm["auroc_alt"] == 0.0 and iptm["delta_ci_high"] < 0

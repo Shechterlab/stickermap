@@ -8,7 +8,7 @@ import string
 from pathlib import Path
 
 from . import msa, ptm
-from .common import NA_KINDS, Unit, read_json, workdir, write_tsv
+from .common import NA_KINDS, Unit, read_json, run_dir, workdir, write_tsv
 from .entities import unit_sequence
 
 
@@ -114,10 +114,10 @@ def stage_dirname(stage) -> str:
 def write_inputs(cfg: dict, entities: dict, stage, combos: list[dict]) -> dict:
     """Write input JSONs for unfinished jobs, grouped by token bucket into chunks.
 
-    Each chunk directory is one Slurm array task, so JAX compiles once per task.
+    Each chunk directory is one array task, so JAX compiles once per task.
     """
     asm = Assembler(cfg, entities)
-    stage_dir = workdir(cfg, stage_dirname(stage))
+    stage_dir = run_dir(cfg, stage_dirname(stage))
     out_dir, in_dir = stage_dir / "outputs", stage_dir / "inputs"
     out_dir.mkdir(exist_ok=True)
     shutil.rmtree(in_dir, ignore_errors=True)

@@ -14,6 +14,7 @@ DEFAULTS = {
     "entities": "entities.yaml",
     "priors": None,
     "af3": {
+        "model": "af3",            # af3 | af3_la (Leaving Atom weights); see README "Model weights"
         "seeds": [1, 2, 3],
         "buckets": [256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120],
         "max_tokens": 3072,
@@ -65,6 +66,10 @@ DEFAULTS = {
 
 REPO = Path(__file__).resolve().parents[1]
 
+# AF3 weight sets. Each needs its own directory (AF3 refuses a directory holding two).
+MODELS = {"af3": "AlphaFold3 (af3.bin)",
+          "af3_la": "AlphaFold3 Leaving Atom (af3_leaving_atom.bin)"}
+
 
 def _cluster_section(raw: dict) -> dict:
     """The cluster section of a config or site file, accepting the old 'slurm:' name
@@ -97,7 +102,7 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load_config(path: str | Path) -> dict:
+def load_config(path: str | Path, model: str | None = None) -> dict:
     path = Path(path).resolve()
     root = path.parent
     user = yaml.safe_load(path.read_text()) or {}
@@ -108,6 +113,10 @@ def load_config(path: str | Path) -> dict:
     cfg = _merge(DEFAULTS, {**user, "cluster": _merge(site_cluster, user_cluster)})
     cfg["cluster"]["env"] = (str((root / user_env).resolve()) if user_env
                              else site_env or str(REPO / "site" / "generic.sh"))
+    if model:
+        cfg["af3"]["model"] = model
+    if cfg["af3"]["model"] not in MODELS:
+        raise SystemExit(f"af3.model must be one of {', '.join(MODELS)} (got '{cfg['af3']['model']}')")
     cfg["root"] = str(root)
     for key in ("workdir", "entities"):
         if cfg.get(key):
@@ -128,11 +137,12 @@ def load_config(path: str | Path) -> dict:
 def apply_calibration(cfg: dict) -> None:
     """Override stage thresholds with benchmark-calibrated ones, if present.
 
-    ``bench-score --apply`` writes <workdir>/calibration.json. A calibrated
+    ``bench-score --apply`` writes <workdir>/calibration.json (calibration_<model>.json
+    for other weights: thresholds are per model). A calibrated
     threshold is used only when it was derived for the metric the stage is
     configured to use. Delete the file to return to config.yaml values.
     """
-    path = Path(cfg["workdir"]) / "calibration.json"
+    path = calibration_path(cfg)
     cfg["calibrated"] = {}
     if not path.exists():
         return
@@ -140,6 +150,22 @@ def apply_calibration(cfg: dict) -> None:
         if stage in cfg and entry.get("metric") == cfg[stage]["metric"]:
             cfg[stage]["threshold"] = entry["threshold"]
             cfg["calibrated"][stage] = entry["threshold"]
+
+
+def model_suffix(cfg: dict) -> str:
+    """'' for the standard weights, '_af3_la' etc. otherwise."""
+    m = cfg["af3"].get("model", "af3")
+    return "" if m == "af3" else f"_{m}"
+
+
+def calibration_path(cfg: dict) -> Path:
+    return Path(cfg["workdir"]) / f"calibration{model_suffix(cfg)}.json"
+
+
+def run_dir(cfg: dict, name: str) -> Path:
+    """Per-model directory for a stage, benchmark or smoke run (work/stage1, work/stage1_af3_la).
+    MSAs, entities and caches are shared between models; predictions and scores are not."""
+    return workdir(cfg, name + model_suffix(cfg))
 
 
 def workdir(cfg: dict, *parts: str) -> Path:

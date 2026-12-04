@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .assemble import chain_ids
-from .common import NA_KINDS, Unit, parse_ranges, ranges_str, read_json
+from .common import NA_KINDS, Unit, parse_ranges, ranges_str, read_json, run_dir
 
 STANDARD = set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL "
                "A C G U DA DC DG DT UNK N DN".split())
@@ -147,7 +147,7 @@ PAIR_COLS = ["iptm", "iptm_mean", "iptm_sd", "n_samples", "pae_min", "ipsae", "c
 def score_pairs(cfg: dict, stage: int, combos: list[dict],
                 entities: dict | None = None) -> tuple[list[dict], int]:
     """Score two-unit jobs. Returns (rows, number of jobs with no output yet)."""
-    out_dir = Path(cfg["workdir"]) / f"stage{stage}" / "outputs"
+    out_dir = run_dir(cfg, f"stage{stage}") / "outputs"
     st = cfg[f"stage{stage}"]
     rows, missing = [], 0
     for combo in combos:

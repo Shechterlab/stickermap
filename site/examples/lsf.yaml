@@ -6,10 +6,10 @@ cluster:
   template:
     msa: >-
       bsub -J "{name}[1-{n}]%{max_parallel}" -q {queue} -n {cpus} -R "rusage[mem={mem_gb}G]"
-      -W {time_hm} -o {logs}/%J_%I.out -env "all,AF3_ENV={env}" bash {script} {tasks} {mode} {outdir}
+      -W {time_hm} -o {logs}/%J_%I.out -env "all,AF3_ENV={env}" bash {script} {tasks} {mode} {outdir} {model}
     infer: >-
       bsub -J "{name}[1-{n}]%{max_parallel}" -q {queue} -n {cpus} -R "rusage[mem={mem_gb}G]"
       -gpu "num={gpus}" -W {time_hm} -o {logs}/%J_%I.out -env "all,AF3_ENV={env}"
-      bash {script} {tasks} {mode} {outdir}
+      bash {script} {tasks} {mode} {outdir} {model}
   msa:   {queue: normal, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
   infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

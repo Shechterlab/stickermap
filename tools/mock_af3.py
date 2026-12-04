@@ -17,6 +17,7 @@ from stickermap import ptm  # noqa: E402
 AA3 = dict(zip("ACDEFGHIKLMNPQRSTVWY", "ALA CYS ASP GLU PHE GLY HIS ILE LYS LEU MET ASN PRO GLN "
                "ARG SER THR VAL TRP TYR".split()))
 HIT_RATE = 0.35
+VARIANT = "af3"
 
 
 def rng_for(*parts) -> random.Random:
@@ -94,6 +95,8 @@ def inference(job: dict, out: Path) -> None:
             r = rng_for("pair", *sorted((chains[a][1], chains[b][1])))
             hit = r.random() < HIT_RATE
             val = round(r.uniform(0.6, 0.9) if hit else r.uniform(0.05, 0.35), 2)
+            if VARIANT != "af3":  # other weights: a small, job-specific shift (still meaningless)
+                val = round(min(1.0, max(0.0, val + rng_for(VARIANT, name, a, b).uniform(-0.08, 0.08))), 2)
             iptm[a][b] = iptm[b][a] = val
             pm = round(r.uniform(1, 4) if hit else r.uniform(12, 25), 1)
             pae_min[a][b] = pae_min[b][a] = pm
@@ -144,6 +147,8 @@ def main(argv):
     for a in argv:
         key, _, val = a.lstrip("-").partition("=")
         opts[key] = val or True
+    global VARIANT
+    VARIANT = str(opts.get("mock_variant", "af3"))
     out = Path(opts["output_dir"])
     files = sorted(Path(opts["input_dir"]).glob("*.json")) if "input_dir" in opts \
         else [Path(opts["json_path"])]

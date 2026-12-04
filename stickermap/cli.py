@@ -8,11 +8,12 @@ import subprocess
 from pathlib import Path
 
 from . import assemble, benchmark, combos, entities, scheduler, score, sitecontext, sites
-from .common import load_config, parse_ranges, read_tsv, workdir, write_tsv
+from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
+                     read_tsv, run_dir, workdir, write_tsv)
 
 
 def _stage_file(cfg, stage, name) -> Path:
-    return workdir(cfg, f"stage{stage}") / name
+    return run_dir(cfg, f"stage{stage}") / name
 
 
 def _need(path: Path, hint: str) -> list[dict]:
@@ -160,14 +161,19 @@ case "$rt" in
     elif docker image inspect "$AF3_DOCKER_IMAGE" >/dev/null 2>&1; then echo "CHECK|image_readable|ok|$AF3_DOCKER_IMAGE"
     else echo "CHECK|image_readable|warn|$AF3_DOCKER_IMAGE not found locally"; fi ;;
 esac
-mdl="${AF3_MODELS:-}"
-if [ -z "$mdl" ]; then echo "CHECK|weights_readable|fail|AF3_MODELS not set"
-elif [ -r "$mdl/af3.bin" ]; then echo "CHECK|weights_readable|ok|$mdl/af3.bin"
-elif [ -r "$mdl/af3.bin.zst" ]; then
-  echo "CHECK|weights_readable|fail|only af3.bin.zst in $mdl: decompress it with 'zstd -d'"
-elif [ -e "$mdl/af3.bin" ]; then
-  echo "CHECK|weights_readable|fail|$mdl/af3.bin is not readable by $(id -un): ask the admins for read access, or set AF3_MODEL_DIR to a readable copy (tools/fetch_weights.sh)"
-else echo "CHECK|weights_readable|fail|no af3.bin in $mdl (tools/fetch_weights.sh can fetch one)"; fi
+# $2 = af3 | af3_la. AF3 loads the one model file in the directory and refuses two.
+if [ "$2" = af3_la ]; then mdl="${AF3_MODELS_LA:-}"; want=af3_leaving_atom.bin; var=AF3_MODELS_LA
+else mdl="${AF3_MODELS:-}"; want=af3.bin; var=AF3_MODELS; fi
+if [ -z "$mdl" ]; then echo "CHECK|weights_readable|fail|$var not set (tools/fetch_weights.sh --variant $2 DIR, then export $var=DIR)"
+elif [ -r "$mdl/$want" ]; then
+  n=$(ls "$mdl" 2>/dev/null | grep -cE '\.bin(\.zst)?$')
+  if [ "$n" -gt 1 ]; then echo "CHECK|weights_readable|fail|$mdl holds $n model files; AF3 needs exactly one per directory"
+  else echo "CHECK|weights_readable|ok|$mdl/$want"; fi
+elif [ -r "$mdl/$want.zst" ]; then
+  echo "CHECK|weights_readable|fail|only $want.zst in $mdl: decompress it with 'zstd -d'"
+elif [ -e "$mdl/$want" ]; then
+  echo "CHECK|weights_readable|fail|$mdl/$want is not readable by $(id -un): ask the admins for read access, or point $var (Einstein: AF3_MODEL_DIR${2#af3}) at a readable copy (tools/fetch_weights.sh)"
+else echo "CHECK|weights_readable|fail|no $want in $mdl (tools/fetch_weights.sh --variant $2 can fetch one)"; fi
 db="${AF3_DB:-}"
 if [ -z "$db" ]; then echo "CHECK|databases_readable|warn|AF3_DB not set: only MSA-free inference will work"
 else
@@ -201,7 +207,8 @@ def cmd_preflight(cfg, args):
     env = cfg["cluster"]["env"]
     if not Path(env).exists():
         raise SystemExit(f"preflight: site file not found: {env}")
-    out = subprocess.run(["bash", "-c", _PREFLIGHT_SH, "_", env],
+    model = cfg["af3"]["model"]
+    out = subprocess.run(["bash", "-c", _PREFLIGHT_SH, "_", env, model],
                          capture_output=True, text=True).stdout
     checks = [line.split("|", 3)[1:] for line in out.splitlines() if line.startswith("CHECK|")]
     if not any(c[0] == "env_sources" for c in checks):
@@ -214,17 +221,25 @@ def cmd_preflight(cfg, args):
     elif args.no_run or mock:
         checks.append(["af3_run_help", "skip", "mock predictor" if mock else "--no-run given"])
     else:  # the real end-to-end check: start AF3 and print run_alphafold.py --help
-        cmd = f'source "{env}" >/dev/null 2>&1 && AF3_GPU=0 af3_run --help'
+        cmd = f'source "{env}" >/dev/null 2>&1 && AF3_GPU=0 AF3_VARIANT={model} AF3_LA_FLAGS= af3_run --help'
         try:
             r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
                                timeout=args.timeout)
-            ok = r.returncode == 0 and "model_dir" in r.stdout + r.stderr
+            text = r.stdout + r.stderr
+            ok = r.returncode == 0 and "model_dir" in text
             checks.append(["af3_run_help", "ok" if ok else "fail",
                            "run_alphafold.py --help ran" if ok
                            else (r.stderr.strip().splitlines() or ["non-zero exit"])[-1][:160]])
+            if ok and model == "af3_la":  # older AF3 releases lack the flag af3_la passes
+                has = "fix_standalone_glycans" in text
+                checks.append(["la_flag_supported", "ok" if has else "fail",
+                               "--fix_standalone_glycans known" if has else
+                               "this AF3 build has no --fix_standalone_glycans: update AF3, or "
+                               "set AF3_LA_FLAGS='' to run af3_la without it"])
         except subprocess.TimeoutExpired:
             checks.append(["af3_run_help", "fail", f"timed out after {args.timeout}s"])
-    print(f"site file: {env}  (runtime {runtime or '?'}, scheduler {cfg['cluster']['scheduler']})")
+    print(f"site file: {env}  (runtime {runtime or '?'}, scheduler {cfg['cluster']['scheduler']}, "
+          f"weights {model})")
     _report(checks, "preflight")
 
 
@@ -233,7 +248,7 @@ SMOKE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "smoke" / "inpu
 
 def cmd_smoke(cfg, args):
     """One pair, two states, MSA-free: proves runtime + GPU + weights work."""
-    base = workdir(cfg, "smoke")
+    base = run_dir(cfg, "smoke")
     out = base / "outputs"
     names = sorted(p.stem for p in SMOKE_DIR.glob("*.json"))
     if args.check:
@@ -306,7 +321,10 @@ def cmd_assemble(cfg, args):
 
 def cmd_submit(cfg, args):
     step = "msa" if args.step == "msa" else "infer"
-    base = workdir(cfg, {"msa": "msa", "bench": "benchmark"}.get(args.step) or f"stage{args.step[1:]}")
+    if args.step == "msa":
+        base = workdir(cfg, "msa")          # the data pipeline does not use the weights
+    else:
+        base = run_dir(cfg, "benchmark" if args.step == "bench" else f"stage{args.step[1:]}")
     scheduler.submit(cfg, step, f"af3_{args.step}", base / "tasks.txt", step, base / "outputs",
                      workdir(cfg, "logs"), args.run)
 
@@ -314,7 +332,7 @@ def cmd_submit(cfg, args):
 def cmd_bench_prepare(cfg, args):
     ents = entities.load(cfg)
     rows = benchmark.read_benchmark(args.file, ents)
-    write_tsv(workdir(cfg, "benchmark") / "combos.tsv", rows, benchmark.BENCH_COLS)
+    write_tsv(run_dir(cfg, "benchmark") / "combos.tsv", rows, benchmark.BENCH_COLS)
     n_pos = sum(r["label"] == "positive" for r in rows)
     n_dec = sum(r["label"] == "decoy" for r in rows)
     n_kd = sum(bool(r["kd_um"]) for r in rows)
@@ -324,7 +342,7 @@ def cmd_bench_prepare(cfg, args):
 
 
 def cmd_bench_score(cfg, args):
-    base = workdir(cfg, "benchmark")
+    base = run_dir(cfg, "benchmark")
     rows, missing = benchmark.score_rows(cfg, _need(base / "combos.tsv", "Run bench-prepare first."),
                                          entities.load(cfg))
     write_tsv(base / "scores.tsv", rows)
@@ -352,13 +370,44 @@ def cmd_bench_score(cfg, args):
               f"decoys per stage, and a cutoff reaching precision "
               f"{cfg['benchmark']['target_precision']} for the stage's configured metric.")
     elif args.apply:
-        path = Path(cfg["workdir"]) / "calibration.json"
+        path = calibration_path(cfg)
         path.write_text(json.dumps(calibration, indent=1))
         print(f"Wrote {path}: " + ", ".join(f"{k} {v['metric']}>={v['threshold']}"
               if v["metric"] != "pae_min" else f"{k} pae_min<={v['threshold']}"
               for k, v in calibration.items()))
     else:
         print("Calibration available; rerun with --apply to use it for later scoring.")
+
+
+def cmd_bench_compare(cfg, args):
+    """Compare two weight sets on one benchmark (default: af3 vs af3_la)."""
+    names = [m.strip() for m in args.models.split(",") if m.strip()]
+    if len(names) != 2 or any(m not in MODELS for m in names):
+        raise SystemExit(f"--models takes two of: {', '.join(MODELS)}")
+    scored = []
+    for m in names:
+        c = dict(cfg, af3=dict(cfg["af3"], model=m))
+        path = run_dir(c, "benchmark") / "scores.tsv"
+        scored.append(_need(path, f"No scores for {m}: run bench-prepare, submit --step bench "
+                                  f"and bench-score with --model {m}."))
+    summary, lad, paired = benchmark.compare(*scored, n_boot=args.bootstrap)
+    out = workdir(cfg, f"benchmark_compare_{names[0]}_vs_{names[1]}")
+    write_tsv(out / "summary.tsv", summary, benchmark.COMPARE_SUMMARY_COLS)
+    write_tsv(out / "ladder.tsv", lad, benchmark.COMPARE_LADDER_COLS)
+    write_tsv(out / "paired.tsv", paired)
+    ref, alt = names
+    print(f"{alt} vs {ref} on {len(paired)} jobs scored under both (delta = {alt} - {ref}; "
+          f"95% bootstrap CI over jobs)")
+    for r in summary:
+        print(f"  stage {r['stage']} {r['metric']:11s} AUROC {r['auroc_ref']} -> {r['auroc_alt']}"
+              f"  delta {r['delta']:+} [{r['delta_ci_low']}, {r['delta_ci_high']}]")
+    for r in lad:
+        print(f"  {r['series']:8s} {r['metric']:11s} c_index {r['c_index_ref'] or '-'} -> "
+              f"{r['c_index_alt'] or '-'} over {r['comparable_pairs']} pairs  "
+              f"CI [{r['delta_ci_low']}, {r['delta_ci_high']}]; same-modification pairs "
+              f"{r['c_index_mod_matched_ref'] or '-'} -> {r['c_index_mod_matched_alt'] or '-'}")
+    print(f"Wrote {out}/summary.tsv, ladder.tsv, paired.tsv. A CI that spans 0 means the "
+          "benchmark cannot tell the weights apart.")
 
 
 def cmd_score(cfg, args):
@@ -397,6 +446,9 @@ def cmd_score(cfg, args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="stickermap", description=__doc__)
     ap.add_argument("-c", "--config", default="config.yaml")
+    ap.add_argument("--model", choices=sorted(MODELS),
+                    help="AF3 weights for this command (overrides af3.model): af3 or af3_la. "
+                         "Runs under other weights live in their own directories (work/stage1_af3_la).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("fetch", help="stage 0: resolve entities (UniProt download)").set_defaults(fn=cmd_fetch)
     sub.add_parser("msa", help="write per-chain data-pipeline jobs").set_defaults(fn=cmd_msa)
@@ -454,5 +506,9 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true",
                    help="write calibration.json so later scoring uses the calibrated thresholds")
     p.set_defaults(fn=cmd_bench_score)
+    p = sub.add_parser("bench-compare", help="benchmark: compare two weight sets (af3 vs af3_la)")
+    p.add_argument("--models", default="af3,af3_la", help="reference,alternative")
+    p.add_argument("--bootstrap", type=int, default=2000, help="bootstrap resamples for CIs")
+    p.set_defaults(fn=cmd_bench_compare)
     args = ap.parse_args(argv)
-    args.fn(load_config(args.config), args)
+    args.fn(load_config(args.config, model=args.model), args)

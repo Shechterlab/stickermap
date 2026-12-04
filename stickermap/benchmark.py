@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .common import Unit
+from .common import Unit, run_dir
 from .entities import unit_sequence
 from .score import Prediction
 
@@ -97,7 +97,7 @@ def read_benchmark(path: str, entities: dict) -> list[dict]:
 def score_rows(cfg: dict, combos: list[dict], entities: dict | None = None) -> tuple[list[dict], int]:
     """Score benchmark jobs. ``mod_tokens`` is the number of tokens added by
     modified residues (tokens minus residues), used to match pairs by chemistry."""
-    out_dir = Path(cfg["workdir"]) / "benchmark" / "outputs"
+    out_dir = run_dir(cfg, "benchmark") / "outputs"
     rows, missing = [], 0
     for combo in combos:
         units = [Unit.parse(u) for u in combo["units"].split(";")]
@@ -309,3 +309,102 @@ def ladder(rows: list[dict]) -> list[dict]:
                         "spearman_measured": "", "expected_order": "", "predicted_order": ""})
     return out
 
+
+
+# ---- comparing two weight sets on the same benchmark ------------------------------
+
+COMPARE_SUMMARY_COLS = ["stage", "metric", "n_positive", "n_decoy", "auroc_ref", "auroc_alt",
+                        "delta", "delta_ci_low", "delta_ci_high"]
+COMPARE_LADDER_COLS = ["series", "metric", "comparable_pairs", "c_index_ref", "c_index_alt",
+                       "delta", "delta_ci_low", "delta_ci_high", "mod_matched_pairs",
+                       "c_index_mod_matched_ref", "c_index_mod_matched_alt"]
+
+
+def _ci(values: list[float]) -> tuple[str, str]:
+    vals = [v for v in values if v is not None and not np.isnan(v)]
+    if len(vals) < 20:
+        return "", ""
+    lo, hi = np.percentile(vals, [2.5, 97.5])
+    return round(float(lo), 3), round(float(hi), 3)
+
+
+def compare(ref: list[dict], alt: list[dict], n_boot: int = 2000,
+            seed: int = 0) -> tuple[list[dict], list[dict], list[dict]]:
+    """Same benchmark jobs scored under two weight sets (e.g. af3 vs af3_la).
+
+    Only jobs scored under both are used, so differences come from the weights,
+    not from missing jobs. Confidence intervals: percentile bootstrap over jobs
+    (stratified by label for AUROC, within series for c-index), paired, so both
+    models see the same resampled jobs. Returns (summary, ladder, per-job rows).
+    """
+    rng = np.random.default_rng(seed)
+    a_by = {r["job"]: r for r in ref}
+    b_by = {r["job"]: r for r in alt}
+    jobs = [j for j in a_by if j in b_by]
+    paired, summary, ladder_rows = [], [], []
+    for j in jobs:
+        row = {k: a_by[j][k] for k in ("job", "label", "stage", "series", "kd_um", "note")
+               if k in a_by[j]}
+        for m in METRICS:
+            va, vb = a_by[j].get(m, ""), b_by[j].get(m, "")
+            row[f"{m}_ref"], row[f"{m}_alt"] = va, vb
+            row[f"{m}_delta"] = (round(float(vb) - float(va), 3)
+                                 if va not in ("", None) and vb not in ("", None) else "")
+        paired.append(row)
+
+    def val(r, m):
+        return -float(r[m]) if m in LOWER_IS_BETTER else float(r[m])
+
+    labelled = [j for j in jobs if a_by[j].get("label") in ("positive", "decoy")]
+    for stage in sorted({a_by[j]["stage"] for j in labelled}):
+        sub = [j for j in labelled if a_by[j]["stage"] == stage
+               and all(a_by[j].get(m, "") != "" and b_by[j].get(m, "") != "" for m in METRICS)]
+        pos = [j for j in sub if a_by[j]["label"] == "positive"]
+        neg = [j for j in sub if a_by[j]["label"] == "decoy"]
+        if not pos or not neg:
+            continue
+        for m in METRICS:
+            def au(by, p, n):
+                return auroc(np.array([val(by[j], m) for j in p]), np.array([val(by[j], m) for j in n]))
+            a0, b0 = au(a_by, pos, neg), au(b_by, pos, neg)
+            boots = []
+            for _ in range(n_boot):
+                p = list(rng.choice(pos, len(pos)))
+                n = list(rng.choice(neg, len(neg)))
+                boots.append(au(b_by, p, n) - au(a_by, p, n))
+            lo, hi = _ci(boots)
+            summary.append({"stage": stage, "metric": m, "n_positive": len(pos), "n_decoy": len(neg),
+                            "auroc_ref": round(a0, 3), "auroc_alt": round(b0, 3),
+                            "delta": round(b0 - a0, 3), "delta_ci_low": lo, "delta_ci_high": hi})
+
+    with_kd = [j for j in jobs if a_by[j].get("kd_um")]
+    for name in sorted({a_by[j]["series"] for j in with_kd}):
+        sub = [j for j in with_kd if a_by[j]["series"] == name]
+        kds = {j: parse_kd(a_by[j]["kd_um"]) for j in sub}
+        mt = {j: a_by[j].get("mod_tokens") for j in sub}
+        has_mt = all(v not in ("", None) for v in mt.values())
+        for m in METRICS:
+            use = [j for j in sub if a_by[j].get(m, "") != "" and b_by[j].get(m, "") != ""]
+            if len(use) < 2:
+                continue
+
+            def ci_of(by, js, matched=False):
+                return concordance([val(by[j], m) for j in js], [kds[j] for j in js],
+                                   [mt[j] for j in js] if matched else None)
+            (ca, n), (cb, _) = ci_of(a_by, use), ci_of(b_by, use)
+            (cma, nm), (cmb, _) = ((ci_of(a_by, use, True), ci_of(b_by, use, True))
+                                   if has_mt else ((None, 0), (None, 0)))
+            boots = []
+            for _ in range(n_boot):
+                js = list(rng.choice(use, len(use)))
+                x, y = ci_of(a_by, js)[0], ci_of(b_by, js)[0]
+                boots.append(None if x is None or y is None else y - x)
+            lo, hi = _ci(boots)
+            r3 = lambda v: "" if v is None else round(v, 3)  # noqa: E731
+            ladder_rows.append({"series": name, "metric": m, "comparable_pairs": n,
+                                "c_index_ref": r3(ca), "c_index_alt": r3(cb),
+                                "delta": "" if ca is None or cb is None else round(cb - ca, 3),
+                                "delta_ci_low": lo, "delta_ci_high": hi, "mod_matched_pairs": nm,
+                                "c_index_mod_matched_ref": r3(cma),
+                                "c_index_mod_matched_alt": r3(cmb)})
+    return summary, ladder_rows, paired
