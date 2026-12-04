@@ -7,12 +7,12 @@ cluster:
     msa: >-
       qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb
       -l walltime={time} -o {logs} -j oe
-      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir}
+      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir},STICKERMAP_MODEL={model}
       {script}
     infer: >-
       qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb:ngpus={gpus}
       -l walltime={time} -o {logs} -j oe
-      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir}
+      -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir},STICKERMAP_MODEL={model}
       {script}
   msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
   infer: {queue: gpu, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}
