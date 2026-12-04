@@ -1,14 +1,18 @@
 # Sun/Univa/Son of Grid Engine, through the template scheduler. UNTESTED starting
-# point: the parallel environment name (smp) and GPU resource are site-specific.
+# point: the parallel environment name (smp), GPU resource and whether h_vmem is
+# per-slot or per-job are site-specific. SGE ignores the script shebang by default,
+# so -S /bin/bash is required (array_task.sh is bash, not csh).
 cluster:
   scheduler: template
   env: ../generic.sh
   template:
     msa: >-
-      qsub -t 1-{n} -tc {max_parallel} -N {name} -q {queue} -pe smp {cpus} -l h_rt={time}
-      -o {logs} -j y -V -v AF3_ENV={env} {script} {tasks} {mode} {outdir} {model}
+      qsub -S /bin/bash -t 1-{n} -tc {max_parallel} -N {name} -q {queue} -pe smp {cpus}
+      -l h_rt={time_hms},h_vmem={mem_gb}G -o {logs} -j y -V -v AF3_ENV={env}
+      {script} {tasks} {mode} {outdir} {model}
     infer: >-
-      qsub -t 1-{n} -tc {max_parallel} -N {name} -q {queue} -pe smp {cpus} -l h_rt={time}
-      -l gpu={gpus} -o {logs} -j y -V -v AF3_ENV={env} {script} {tasks} {mode} {outdir} {model}
+      qsub -S /bin/bash -t 1-{n} -tc {max_parallel} -N {name} -q {queue} -pe smp {cpus}
+      -l h_rt={time_hms},h_vmem={mem_gb}G,gpu={gpus} -o {logs} -j y -V -v AF3_ENV={env}
+      {script} {tasks} {mode} {outdir} {model}
   msa:   {queue: all.q, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}
   infer: {queue: gpu.q, cpus: 8, mem: 64G, time: "08:00:00", max_parallel: 20, gpus: 1}

@@ -84,8 +84,10 @@ def resolve_protein(name: str, spec: dict, cfg: dict, cache: Path) -> dict:
         spans = [_span(f) for f in feats
                  if f["type"] == "Region" and f.get("description") == "Disordered"]
         if cfg["constructs"]["tile_unannotated"] and domains:
-            edges = [0] + [x for d in sorted(domains, key=lambda d: d["start"])
-                           for x in (d["start"], d["end"])] + [n + 1]
+            # merge first: nested or overlapping domains (e.g. a zinc finger inside a
+            # domain) must not leave a gap edge that falls inside a domain
+            merged = _merge_spans([(d["start"], d["end"]) for d in domains])
+            edges = [0] + [x for s, e_ in merged for x in (s, e_)] + [n + 1]
             spans += [(a + 1, b - 1) for a, b in zip(edges[::2], edges[1::2]) if b - a > 1]
         idrs = [x for x in _merge_spans(spans)
                 if x[1] - x[0] + 1 >= cfg["constructs"]["min_idr_len"]]
@@ -210,6 +212,16 @@ def _load_spec(path: Path, seen: set | None = None) -> dict:
     return spec
 
 
+def _assign_msa_sources(out: dict) -> None:
+    """Point identical sequences at one shared MSA. Only an entity that actually
+    gets an MSA (msa: true, not DNA) may be a source, so a scramble twin with
+    msa: false never claims a sequence and leaves its real partner MSA-less."""
+    first: dict[tuple, str] = {}
+    for name, ent in out.items():
+        if ent.get("msa") and ent["kind"] != "dna":
+            ent["msa_source"] = first.setdefault((ent["kind"], ent["sequence"]), name)
+
+
 def resolve(cfg: dict) -> dict:
     spec = _load_spec(Path(cfg["entities"]))
     cache = workdir(cfg, "uniprot")
@@ -222,9 +234,7 @@ def resolve(cfg: dict) -> dict:
                 raise ValueError(f"Duplicate entity name '{name}'.")
             out[name] = resolve_na(name, r, kind)
     attach_context(cfg, out)
-    first: dict[tuple, str] = {}
-    for name, ent in out.items():  # identical sequences (PTM variants) share one MSA
-        ent["msa_source"] = first.setdefault((ent["kind"], ent["sequence"]), name)
+    _assign_msa_sources(out)
     for name in out:
         if not NAME_RE.match(name):
             raise ValueError(f"Entity name '{name}' must contain only letters, digits and '_'.")

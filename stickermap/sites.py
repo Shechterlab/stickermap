@@ -90,11 +90,13 @@ def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
     for s in sites:
         for m in s["members"]:
             by_entity.setdefault(s["entity"], []).append((s["site"], m))
-    rows, untested = {}, 0
+    rows, untested, seen = {}, 0, set()
     for hub, items in by_entity.items():
         candidates = []
         for (site1, m1), (site2, m2) in itertools.combinations(items, 2):
-            if m1["partner"] == m2["partner"]:
+            # same partner protein (incl. a tile vs its own modified twin, or two
+            # overlapping tiles of one protein) is not a two-partner competition test
+            if Unit.parse(m1["partner"]).entity == Unit.parse(m2["partner"]).entity:
                 continue
             if m1["unit"] != m2["unit"]:
                 untested += 1
@@ -103,6 +105,10 @@ def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
         candidates.sort(key=lambda c: -c[0])
         for _, same_site, m1, m2 in candidates[:max_per_hub]:
             units = [Unit.parse(u) for u in (m1["unit"], m1["partner"], m2["partner"])]
+            key = tuple(sorted(str(u) for u in units))   # one complex, regardless of which unit is "hub"
+            if key in seen:
+                continue
+            seen.add(key)
             job = job_name(3, units)
             rows[job] = {"job": job, "units": ";".join(map(str, units)), "hub": hub,
                          "hub_unit": m1["unit"], "partner_1": m1["partner"],
@@ -112,14 +118,15 @@ def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
     return list(rows.values()), untested
 
 
-def score_sets(cfg: dict, combos: list[dict]) -> tuple[list[dict], int]:
+def score_sets(cfg: dict, combos: list[dict],
+               entities: dict | None = None) -> tuple[list[dict], int]:
     out_dir = run_dir(cfg, "stage3") / "outputs"
     st = cfg["stage3"]
     rows, missing = [], 0
     for combo in combos:
         units = [Unit.parse(u) for u in combo["units"].split(";")]
         try:
-            pred = Prediction(out_dir, combo["job"], units, cfg)
+            pred = Prediction(out_dir, combo["job"], units, cfg, entities)
         except FileNotFoundError:
             missing += 1
             continue

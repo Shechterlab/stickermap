@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import copy
 import json
 import re
 from dataclasses import dataclass
@@ -110,7 +111,7 @@ def load_config(path: str | Path, model: str | None = None) -> dict:
     user_env = user_cluster.pop("env", None)
     site_cluster, site_env = _site_profile(user["site"], root) if user.get("site") else ({}, None)
     # precedence: defaults < site profile < this config
-    cfg = _merge(DEFAULTS, {**user, "cluster": _merge(site_cluster, user_cluster)})
+    cfg = _merge(copy.deepcopy(DEFAULTS), {**user, "cluster": _merge(site_cluster, user_cluster)})
     cfg["cluster"]["env"] = (str((root / user_env).resolve()) if user_env
                              else site_env or str(REPO / "site" / "generic.sh"))
     if model:

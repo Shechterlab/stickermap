@@ -414,7 +414,7 @@ def cmd_score(cfg, args):
     stage = args.stage
     rows = _need(_stage_file(cfg, stage, "combos.tsv"), "Run pairs/tiles/sets first.")
     if stage == 3:
-        out, missing = sites.score_sets(cfg, rows)
+        out, missing = sites.score_sets(cfg, rows, entities.load(cfg))
         write_tsv(_stage_file(cfg, 3, "scores.tsv"), out)
         print(f"stage 3: scored {len(out)} jobs, {missing} without output")
         return

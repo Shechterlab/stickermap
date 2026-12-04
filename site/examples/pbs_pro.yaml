@@ -1,17 +1,19 @@
 # PBS Pro, through the template scheduler. UNTESTED starting point: check queue
-# names, resource syntax and array limits (-J needs at least 2 subjobs) locally.
+# names, resource syntax and array limits locally. PBS Pro -J needs at least 2
+# subjobs, so a step with a single task (smoke, or msa with one protein) must be
+# submitted without -J; adjust the template or run that step with scheduler: local.
 cluster:
   scheduler: template
   env: ../generic.sh
   template:
     msa: >-
       qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb
-      -l walltime={time} -o {logs} -j oe
+      -l walltime={time_hms} -o {logs} -j oe
       -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir},STICKERMAP_MODEL={model}
       {script}
     infer: >-
       qsub -J 0-{last} -N {name} -q {queue} -l select=1:ncpus={cpus}:mem={mem_gb}gb:ngpus={gpus}
-      -l walltime={time} -o {logs} -j oe
+      -l walltime={time_hms} -o {logs} -j oe
       -v AF3_ENV={env},STICKERMAP_TASKS={tasks},STICKERMAP_MODE={mode},STICKERMAP_OUTDIR={outdir},STICKERMAP_MODEL={model}
       {script}
   msa:   {queue: cpu, cpus: 8, mem: 64G, time: "12:00:00", max_parallel: 50, gpus: 0}

@@ -203,3 +203,100 @@ def test_end_to_end_offline(tmp_path):
     bad = subprocess.run([sys.executable, "-m", "stickermap", "-c", "config.yaml", "bench-prepare",
                           "--file=bad.tsv"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert bad.returncode != 0 and "label must be" in bad.stderr
+
+
+# ---- regression tests for review-found bugs -------------------------------------
+
+def test_time_conversions_follow_slurm_rules():
+    from stickermap.scheduler import slurm_seconds, time_hm, time_hms
+    assert slurm_seconds("30:00") == 1800 and slurm_seconds("90") == 5400     # MM:SS, MM
+    assert slurm_seconds("1-12") == 129600 and slurm_seconds("08:00:00") == 28800
+    assert time_hm("30:00") == "0:30" and time_hm("90") == "1:30"             # not 30:00 / 0:90
+    assert time_hm("1-02:30:00") == "26:30"
+    assert time_hms("1-12") == "36:00:00" and time_hms("30:00") == "00:30:00"
+
+
+def test_load_config_does_not_mutate_defaults(tmp_path):
+    from stickermap import common
+    before = common.DEFAULTS["stage1"]["threshold"]
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "calibration.json").write_text(json.dumps({"stage1": {"metric": "iptm",
+                                                                   "threshold": 0.83}}))
+    cfg_path = tmp_path / "c.yaml"
+    cfg_path.write_text(f"workdir: {work}\nentities: {ROOT}/examples/nucleolus.json\n")
+    cfg = common.load_config(cfg_path)
+    assert cfg["stage1"]["threshold"] == 0.83                 # calibration applied to this cfg
+    assert common.DEFAULTS["stage1"]["threshold"] == before   # but DEFAULTS untouched
+    assert cfg["stage1"] is not common.DEFAULTS["stage1"]
+
+
+def test_old_slurm_env_shims_still_load(tmp_path):
+    from stickermap import common
+    for shim in ("env.sh", "env_mock.sh", "env_einstein.sh"):
+        assert (ROOT / "slurm" / shim).exists(), shim
+    cfg_path = tmp_path / "c.yaml"
+    cfg_path.write_text(f"workdir: {tmp_path}/w\nentities: {ROOT}/examples/nucleolus.json\n"
+                        f"slurm: {{env: {ROOT}/slurm/env_einstein.sh}}\n")
+    cfg = common.load_config(cfg_path)                        # must not raise "site file not found"
+    assert cfg["cluster"]["env"].endswith("env_einstein.sh")
+
+
+def test_msa_source_prefers_an_msa_building_entity():
+    from stickermap.entities import _assign_msa_sources
+    out = {"P_scr": {"kind": "protein", "sequence": "MKLV", "msa": False},
+           "P":     {"kind": "protein", "sequence": "MKLV", "msa": True},
+           "P2":    {"kind": "protein", "sequence": "MKLV", "msa": True}}
+    _assign_msa_sources(out)
+    assert "msa_source" not in out["P_scr"]        # msa: false entity claims nothing
+    assert out["P"]["msa_source"] == "P"           # first msa: true becomes the source
+    assert out["P2"]["msa_source"] == "P"          # later identical one shares it
+
+
+def test_idr_edges_skip_nested_domains(tmp_path):
+    from stickermap import entities
+    cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),
+           "constructs": {"domain_pad": 0, "min_idr_len": 5, "tile_unannotated": True},
+           "site_context": DEFAULTS["site_context"]}
+    (tmp_path / "w").mkdir()
+    seq = "M" * 80
+    (tmp_path / "e.json").write_text(json.dumps({"proteins": {
+        "P": {"sequence": seq, "domains": {"big": [1, 60], "inner": [20, 40]}}}}))
+    ent = entities.resolve(cfg)["P"]
+    # the only gap is 61-80; no IDR may intrude into the merged domain 1-60
+    assert ent["idrs"] == [[61, 80]]
+    assert all(s > 60 for s, e in ent["idrs"])
+
+
+def test_build_sets_rejects_same_entity_partners_and_dedupes():
+    def itf(i, partner, fx, fy):
+        hub = "H:1-100:unmod"
+        return {"id": i, "source": "s2", "score": 0.6, "sides": [(partner, fx, hub),
+                                                                  (hub, fy, partner)]}
+    found = sites.build_sites([
+        itf("i1", "C:1-40:unmod", {5}, {10, 11}),
+        itf("i2", "C:41-80:unmod", {6}, {11, 12}),      # another tile of the SAME protein C
+        itf("i3", "D:1-40:unmod", {7}, {30, 31}),
+    ], overlap=0.5)
+    jobs, _ = sites.build_sets(found, 20)
+    pairs = [tuple(sorted((j["partner_1"], j["partner_2"]))) for j in jobs]
+    assert all(Unit.parse(a).entity != Unit.parse(b).entity for a, b in pairs)   # no C+C job
+    assert len(pairs) == len(set(pairs))                                         # no duplicate complex
+
+
+def test_score_sets_forwards_entities(tmp_path, monkeypatch):
+    from stickermap import sites as sites_mod
+    seen = {}
+
+    class FakePred:
+        def __init__(self, out_dir, job, units, cfg, entities=None):
+            seen["entities"] = entities
+        def pair(self, a, b):
+            return {"ipsae": 0.1}
+        def footprint(self, a, b):
+            return set()
+    monkeypatch.setattr(sites_mod, "Prediction", FakePred)
+    cfg = _merge(DEFAULTS, {"workdir": str(tmp_path), "stage3": {"metric": "ipsae"}})
+    combo = {"job": "j", "units": "H:1-100:unmod;dna:site;D:1-40:unmod", "expectation": "co-bind"}
+    sites_mod.score_sets(cfg, [combo], {"H": {}, "site": {}, "D": {}})
+    assert seen["entities"] == {"H": {}, "site": {}, "D": {}}   # entities reach Prediction/chain_ids

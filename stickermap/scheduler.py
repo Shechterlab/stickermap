@@ -11,7 +11,7 @@ writing a submit command, not changing the pipeline.
   local     run the tasks one after another here (workstation, cloud VM, dry run)
   template  a command with {placeholders}; ``cluster.template`` is one string or
             {msa: ..., infer: ...}. Placeholders: name n last max_parallel queue
-            cpus mem mem_gb time time_hm gpus logs script tasks mode outdir env model.
+            cpus mem mem_gb time time_hm time_hms gpus logs script tasks mode outdir env model.
             n counts tasks (for schedulers whose arrays start at 1); last = n-1
             (for arrays from 0). See site/examples/ for PBS Pro, LSF and SGE.
 """
@@ -39,12 +39,39 @@ def mem_gb(mem: str) -> int:
     return max(1, math.ceil(float(m.group(1)) * scale))
 
 
+def slurm_seconds(t: str) -> int:
+    """Seconds from a Slurm time string. Slurm reads a value without '-' as
+    minutes, minutes:seconds or hours:minutes:seconds, and one with '-' as
+    days-hours[:minutes[:seconds]] (sbatch --time docs)."""
+    t = str(t).strip()
+    days = 0
+    if "-" in t:
+        d, _, t = t.partition("-")
+        days = int(d)
+        p = [int(x) for x in t.split(":")] + [0, 0, 0]
+        h, m, s = p[0], p[1], p[2]
+    else:
+        p = [int(x) for x in t.split(":")]
+        if len(p) == 1:
+            h, m, s = 0, p[0], 0               # minutes
+        elif len(p) == 2:
+            h, m, s = 0, p[0], p[1]            # minutes:seconds
+        else:
+            h, m, s = p[0], p[1], p[2]         # hours:minutes:seconds
+    return ((days * 24 + h) * 60 + m) * 60 + s
+
+
 def time_hm(t: str) -> str:
-    """'08:00:00' -> '8:00', '1-02:30:00' -> '26:30' (hours:minutes, as LSF -W wants)."""
-    days, _, rest = str(t).rpartition("-")
-    parts = [int(x) for x in rest.split(":")]
-    h, m = (parts + [0, 0])[:2] if len(parts) >= 2 else (0, parts[0])
-    return f"{int(days or 0) * 24 + h}:{m:02d}"
+    """Hours:minutes, rounded up to the minute (LSF -W). '30:00' (30 min) -> '0:30',
+    '08:00:00' -> '8:00', '1-02:30:00' -> '26:30'."""
+    mins = -(-slurm_seconds(t) // 60)          # ceil, so a limit is never under-requested
+    return f"{mins // 60}:{mins % 60:02d}"
+
+
+def time_hms(t: str) -> str:
+    """HH:MM:SS (PBS walltime, SGE h_rt), normalised: '1-02:30:00' -> '26:30:00'."""
+    s = slurm_seconds(t)
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 def count_tasks(tasks: Path) -> int:
@@ -58,7 +85,8 @@ def _fields(cfg: dict, step: str, name: str, tasks: Path, mode: str, outdir: Pat
     return {"name": name, "n": n, "last": n - 1, "max_parallel": res.get("max_parallel", n),
             "queue": res.get("queue", ""), "cpus": res.get("cpus", 1), "mem": res.get("mem", "8G"),
             "mem_gb": mem_gb(res.get("mem", "8G")), "time": res.get("time", "01:00:00"),
-            "time_hm": time_hm(res.get("time", "01:00:00")), "gpus": res.get("gpus", 0),
+            "time_hm": time_hm(res.get("time", "01:00:00")),
+            "time_hms": time_hms(res.get("time", "01:00:00")), "gpus": res.get("gpus", 0),
             "logs": str(logs), "script": str(TASK_SCRIPT), "tasks": str(tasks), "mode": mode,
             "outdir": str(outdir), "env": cfg["cluster"]["env"],
             "model": cfg["af3"].get("model", "af3")}
