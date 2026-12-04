@@ -35,7 +35,8 @@ from .common import low_complexity
 
 csv.field_size_limit(1 << 30)
 
-# methylarginine state -> CCD code (Rme2 of unknown type uses site_context.rme2_default)
+# methylarginine state -> CCD code (Rme2 of unknown type uses site_context.rme2_default;
+# unknown or mixed degree, "Rme" / "Rme1_Rme2", is never modelled)
 RME_CCD = {"Rme2s": "2MR", "Rme2a": "DA2", "Rme1": "NMM"}
 PHOSPHO_CCD = {"S": "SEP", "T": "TPO", "Y": "PTR"}
 KME_CCD = {"me1": "MLZ", "me2": "MLY", "me3": "M3L"}
@@ -49,6 +50,25 @@ def _rows(path: str):
     """TSV rows as dicts; lines starting with '#' are comments."""
     with _open(path) as fh:
         yield from csv.DictReader((ln for ln in fh if not ln.startswith("#")), delimiter="\t")
+
+
+def _header(path: str) -> list[str]:
+    with _open(path) as fh:
+        for ln in fh:
+            if not ln.startswith("#"):
+                return ln.rstrip("\r\n").split("\t")
+    return []
+
+
+def _need_cols(path: str, what: str, *layouts: tuple[str, ...]) -> tuple[str, ...]:
+    """The first column layout the file has; a clear error instead of loading nothing."""
+    cols = set(_header(path))
+    for layout in layouts:
+        if set(layout) <= cols:
+            return layout
+    want = " | ".join(", ".join(lay) for lay in layouts)
+    raise SystemExit(f"{path}: not a {what} table. Needs columns: {want}. "
+                     f"Has: {', '.join(sorted(cols))[:300]}")
 
 
 def _methylarginine_state(row: dict) -> str:
@@ -116,13 +136,22 @@ def load_sites(paths: list[str], accessions: set[str]) -> dict[str, list[dict]]:
                 acc = row["canonical_UniProtAC"]
                 if acc not in accessions:
                     continue
+                mark, state = row["mark"], row.get("state") or row.get("acyl_type") or ""
+                if mark == "lysine_acylation" and state.lower() in ("acetyl", "acetylation"):
+                    mark = "acetylation"   # PTM_Pipeline files acetyl sites under lysine_acylation
                 site = {"pos": int(row["position"]), "residue": row["residue"],
-                        "mark": row["mark"], "state": row.get("state") or row.get("acyl_type") or "",
+                        "mark": mark, "state": state,
                         "md5": "", "studies": row.get("sources", ""), "evidence": row.get("evidence_class", ""),
                         "na": {}}
             else:
                 raise SystemExit(f"{path}: not a recognised site table (see stickermap/sitecontext.py)")
             site["source"] = Path(path).name
+            same = next((s for s in out.get(acc, []) if (s["pos"], s["mark"], s["state"]) ==
+                         (site["pos"], site["mark"], site["state"])), None)
+            if same:   # e.g. acetylation and lysine_acylation tables list the same acetyl site
+                if site["source"] not in same["source"].split(";"):
+                    same["source"] += ";" + site["source"]
+                continue
             out.setdefault(acc, []).append(site)
     return out
 
@@ -131,6 +160,7 @@ def load_na_contacts(paths: list[str], accessions: set[str]) -> dict[str, dict[i
     """PDB nucleic-acid contacts per accession and residue, from contact/near-site tables."""
     out: dict[str, dict[int, list]] = {}
     for path in paths:
+        _need_cols(path, "nucleic-acid contact", ("site_id", "nucleic_acid"))
         near = "near" in Path(path).name or "proximal" in Path(path).name
         for row in _rows(path):
             acc, _, res = row.get("site_id", "").partition(":")
@@ -140,7 +170,8 @@ def load_na_contacts(paths: list[str], accessions: set[str]) -> dict[str, dict[i
                 "na": row["nucleic_acid"], "type": row.get("nucleic_acid_type", ""),
                 "molecule": row.get("molecule_name", ""), "pdb": row.get("pdb_id", ""),
                 "window": row.get("window_marked") or row.get("window", ""), "near": near,
-                "distance": float(row["closest_distance_a"]) if row.get("closest_distance_a") else None})
+                "distance": (float(row.get("closest_distance_a") or row["distance_a"])
+                             if row.get("closest_distance_a") or row.get("distance_a") else None)})
     return out
 
 
@@ -162,6 +193,7 @@ def load_na_regions(path: str | None, accessions: set[str]) -> dict[str, list[di
     out: dict[str, list[dict]] = {}
     if not path:
         return out
+    _need_cols(path, "nucleic_acid_regions", ("uniprot_accession", "start", "end", "nucleic_acid"))
     for row in _rows(path):
         acc = row.get("uniprot_accession")
         if acc in accessions:
@@ -178,6 +210,7 @@ def load_rbns(path: str | None, accessions: set[str]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     if not path:
         return out
+    _need_cols(path, "rna_bind_n_seq", ("uniprot_accession", "top_5mers"))
     for row in _rows(path):
         acc = row.get("uniprot_accession")
         if acc in accessions and row.get("top_5mers"):
@@ -194,6 +227,8 @@ def load_rna_compartments(path: str | None, accessions: set[str], max_q: float) 
     out: dict[str, list] = {}
     if not path:
         return out
+    _need_cols(path, "eclip_rna_compartments",
+               ("uniprot_accession", "compartment", "gathers", "q", "odds_ratio"))
     for row in _rows(path):
         acc = row.get("uniprot_accession")
         if acc in accessions and row.get("gathers") == "true" and float(row.get("q") or 1) <= max_q:
@@ -223,7 +258,9 @@ def site_ccd(site: dict, rme2_default: str) -> str | None:
     """CCD code to model a site with, or None for marks that cannot be modelled as a residue."""
     mark, state = site["mark"], site["state"]
     if mark == "methylarginine":
-        return RME_CCD.get(state, rme2_default)
+        # Rme2 of unknown type -> rme2_default (null = do not model). Sites whose degree is
+        # unknown or mixed (Rme, Rme1_Rme2) are carried as annotation, never modelled.
+        return RME_CCD.get(state) or (rme2_default if state == "Rme2" else None)
     if mark == "phosphorylation":
         return PHOSPHO_CCD.get(site["residue"])
     if mark == "methyllysine":
@@ -251,10 +288,14 @@ def load_dense_regions(path: str | None, accessions: set[str], max_q: float) -> 
     out: dict[str, list] = {}
     if not path:
         return out
+    layout = _need_cols(path, "methyl-dense regions",
+                        ("canonical_UniProtAC", "best_window_start", "best_window_end", "q_value"),
+                        ("uniprot_accession", "start", "end", "q"))   # analyses/clustering | supporting/density_windows
+    acc_c, s_c, e_c, q_c = layout
     for row in _rows(path):
-        acc = row.get("canonical_UniProtAC")
-        if acc in accessions and float(row.get("q_value") or 1) <= max_q:
-            span = [int(row["best_window_start"]), int(row["best_window_end"])]
+        acc = row.get(acc_c)
+        if acc in accessions and float(row.get(q_c) or 1) <= max_q:
+            span = [int(row[s_c]), int(row[e_c])]
             if span not in out.setdefault(acc, []):
                 out[acc].append(span)
     return {k: sorted(v) for k, v in out.items()}
@@ -283,10 +324,28 @@ def reader_classes(gene: str | None, interpro: list[str], readers: list[dict]) -
 
 
 def load_condensates(path: str | None, accessions: set[str]) -> dict[str, list[dict]]:
-    """CD-CODE membership: condensate id, role and confidence (0-5) per accession."""
+    """CD-CODE membership: condensate id, role and confidence (0-5) per accession.
+
+    Accepts the CD-CODE member export (condensate_uid, uniprot_accession,
+    confidence_score, roles) or PTM_Pipeline's human_methylarginine_proteins
+    table (uniprot_accession, condensates; no score; methylated proteins only).
+    The release's supporting/condensates table lists condensates, not members.
+    """
     out: dict[str, list[dict]] = {}
     if not path:
         return out
+    cols = set(_header(path))
+    if "condensates" in cols and "uniprot_accession" in cols:
+        for row in _rows(path):
+            if row["uniprot_accession"] in accessions:
+                for cid in _split(row["condensates"]):
+                    out.setdefault(row["uniprot_accession"], []).append(
+                        {"condensate": cid, "name": "", "role": "", "score": None})
+        return out
+    if not ({"uniprot_accession", "uniprotkb_ac"} & cols):
+        raise SystemExit(f"{path}: no per-protein membership (no uniprot_accession column). Use the "
+                         "CD-CODE member export (condensate_uid, uniprot_accession, confidence_score,"
+                         " roles) or human_methylarginine_proteins_<version>.tsv.")
     for row in _rows(path):
         acc = row.get("uniprot_accession") or row.get("uniprotkb_ac")
         if acc in accessions:
@@ -336,6 +395,11 @@ def compartment_factor(a: str, b: str, csets: dict, penalty: float) -> float:
     return 1.0
 
 
+# Weight basis (on CD-CODE's 0-5 scale) for co-membership when a table has no confidence
+# score: counted, but as weak evidence (weight 0.4), and not dropped by --min-score.
+UNSCORED_CONDENSATE = 2.0
+
+
 def context_priors(entities: dict, condensates: dict, partners: list, min_score: float,
                    compartment_penalty: float = 0.5) -> list[dict]:
     """Prior rows (a, b, source, weight) from shared condensates, protein partners and
@@ -350,8 +414,11 @@ def context_priors(entities: dict, condensates: dict, partners: list, min_score:
             for ma in condensates.get(acc_a, []):
                 for mb in condensates.get(acc_b, []):
                     if ma["condensate"] == mb["condensate"]:
-                        score = min(ma["score"] or 0, mb["score"] or 0)
-                        if score >= min_score:
+                        if ma["score"] is None or mb["score"] is None:
+                            score = UNSCORED_CONDENSATE   # membership without a confidence score
+                        else:
+                            score = min(ma["score"], mb["score"])
+                        if score >= min_score or score == UNSCORED_CONDENSATE:
                             shared.append((score, ma["condensate"]))
             if shared:
                 best = max(shared)
