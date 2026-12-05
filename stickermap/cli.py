@@ -464,6 +464,15 @@ def cmd_figures(cfg, args):
     print(f"Wrote {len(written) - 1} figures + report: {written.get('report')}")
 
 
+def cmd_hypotheses(cfg, args):
+    from . import hypotheses
+    rows = hypotheses.build(cfg, entities.load(cfg))
+    out = Path(cfg["workdir"]) / "hypotheses.tsv"
+    write_tsv(out, rows, hypotheses.HYP_COLS)
+    strong = sum(abs(float(r["delta_mod"])) > 0 for r in rows)
+    print(f"Wrote {len(rows)} PTM-dependent hypotheses ({strong} with a non-zero change) to {out}.")
+
+
 def cmd_score(cfg, args):
     stage = args.stage
     rows = _need(_stage_file(cfg, stage, "combos.tsv"), "Run pairs/tiles/sets first.")
@@ -552,9 +561,11 @@ def main(argv=None):
     p.set_defaults(fn=cmd_controls)
     p = sub.add_parser("report", help="write work/REPORT.md: claim levels, empirical FDR, controls")
     p.set_defaults(fn=cmd_report)
-    p = sub.add_parser("figures", help="draft SVG figures + an HTML report from the stage/benchmark tables")
+    p = sub.add_parser("figures", help="draft SVG figures + an HTML dashboard from the stage/benchmark tables")
     p.add_argument("--entity", help="protein for the sticker map (default: most-tiled with PTM sites)")
     p.set_defaults(fn=cmd_figures)
+    p = sub.add_parser("hypotheses", help="write work/hypotheses.tsv: each PTM-dependent hit as a testable claim")
+    p.set_defaults(fn=cmd_hypotheses)
     p = sub.add_parser("context-nucleic-acids",
                        help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
     p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is duplex unless --ss-dna)")

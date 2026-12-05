@@ -227,6 +227,8 @@ so supply those with `ptms`. `copies` builds a homo-oligomer.
 | `stage2/motifs.tsv` | Overlapping hit tiles merged into motif regions with footprints |
 | `stage3/sites.tsv`, `valency.tsv` | Binding sites per entity; number of sites and contested sites |
 | `stage3/scores.tsv` | Three-unit jobs: expectation (compete / co-bind) versus AF3 verdict |
+| `figures/report.html` | Interactive dashboard (below) plus every figure as a standalone `.svg` |
+| `hypotheses.tsv` | One row per PTM-dependent hit: the claim, assay, controls, and perturbation (below) |
 
 Footprints use parent-sequence residue numbering.
 
@@ -419,6 +421,34 @@ rate / prior hit rate, with the counts). It lists which controls are present
 (scramble, unmodified twin, token-matched isomeric) and, if `run.json` exists,
 the PTM_Pipeline release and UniProt snapshot behind the sites. The point is
 that a conclusion copied out of stickermap carries its caveats with it.
+
+## Figures and dashboard
+
+`figures` writes `work/figures/report.html`, a self-contained dashboard (no
+server, no third-party code) drawn only from the stage and benchmark tables, so
+no figure states more than its table. It holds: a **screen funnel** (jobs vs
+hits per stage); an **interaction map** (best stage-1 score per pair, a ring on
+hits, click a cell to jump to that protein's sticker map); a sortable,
+filterable **hit table** (filter by mark or partner, click a row to jump to the
+bait's sticker map); a **sticker map** per tiled protein (where each partner
+binds along the sequence, over domains, IDRs and PTM sites); a **PTM-dependent
+change** dumbbell (`delta_mod` per modified tile); and, when the top hit's AF3
+model files are on disk, a residue-level **PAE heatmap** and a **per-residue
+contact track** (the interface at residue resolution). Every figure is also
+written as a standalone `.svg`, and the colours are colour-blind-safe in light
+and dark themes.
+
+## Hypotheses
+
+`hypotheses` writes `work/hypotheses.tsv`, one row per PTM-dependent hit (a
+modified tile with a `delta_mod`): the direction of the predicted change, the
+claim it supports, the assay that would test it (FP/ITC on modified vs
+unmodified peptide), the controls stickermap already builds (unmodified twin,
+scramble, and for methylarginine the SDMA/ADMA isomeric control), and the
+mark-specific perturbation (for methylarginine: R->K null, PRMT5 or type-I PRMT
+inhibition, reader aromatic-cage mutant). Rows are sorted by the size of the
+predicted change. It is the "next steps" column of the screen, and it never
+asserts more than `delta_mod` does — a hypothesis, not a result.
 
 ## Known limits of this skeleton
 

@@ -18,7 +18,7 @@ import html
 import json
 from pathlib import Path
 
-from .common import run_dir, workdir
+from .common import Unit, run_dir, workdir
 
 # --- palette (dataviz reference instance; light / dark pairs) ----------------
 CAT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -134,8 +134,9 @@ def fig_interactions(cfg: dict) -> str | None:
             v = best.get(tuple(sorted((a, b))), 0.0)
             x, y = left + cell * j, top + cell * i
             ring = f'stroke="var(--text-primary)" stroke-width="2"' if v >= thr and thr > 0 else ""
+            cattrs = f'{ring} class="imcell" data-a="{esc(a)}" data-b="{esc(b)}" style="cursor:pointer"'
             body.append(_rect(x + 1, y + 1, cell - 2, cell - 2, _seq_color(v), rx=3,
-                              attrs=ring, tip=f"{a} x {b}: {metric} {v:.3f}"))
+                              attrs=cattrs, tip=f"{a} x {b}: {metric} {v:.3f} (click: sticker map)"))
     return _svg(W, H, "".join(body), "Interaction map (stage 1)")
 
 
@@ -288,6 +289,146 @@ def fig_benchmark(cfg: dict) -> str | None:
     return _svg(W, max(H, ly + 20), "".join(body), "Benchmark ROC / PR")
 
 
+# ------------------------------------------------ residue-resolution (model files)
+def _unit_label(u: Unit) -> str:
+    return f"{u.kind}:{u.entity}" if u.kind in ("rna", "dna") else f"{u.entity} {u.start}-{u.end}{'*' if u.state == 'mod' else ''}"
+
+
+def _pick_job(cfg: dict):
+    """Top-scoring job whose AF3 model files are on disk, preferring stage 2
+    (a 1:1 tile x partner) over stage 1. Returns (row, stage, out_dir) or None."""
+    for stage in (2, 1):
+        d = run_dir(cfg, f"stage{stage}")
+        rows = _read(d / "scores.tsv")
+        if not rows:
+            continue
+        metric = cfg[f"stage{stage}"]["metric"]
+        low = metric == "pae_min"
+        cand = [r for r in rows if r.get("units") and r.get("job")
+                and (d / "outputs" / r["job"] / f"{r['job']}_confidences.json").exists()]
+        if not cand:
+            continue
+        best = (min if low else max)(cand, key=lambda r: _f(r, metric, 1e9 if low else -1e9))
+        return best, stage, d / "outputs"
+    return None
+
+
+def _load_pred(cfg: dict, ents: dict):
+    picked = _pick_job(cfg)
+    if not picked:
+        return None
+    row, stage, out_dir = picked
+    try:
+        from .score import Prediction
+        units = [Unit.parse(u) for u in row["units"].split(";")]
+        pred = Prediction(out_dir, row["job"], units, cfg, ents)
+    except Exception:
+        return None
+    return pred, stage, row
+
+
+def fig_pae(pred, stage: int, row: dict) -> str | None:
+    """Token x token PAE for the top hit: dark = low PAE (confident relative
+    position). A dark off-diagonal block between the two chains is the interface."""
+    import numpy as np
+    pae, chains = pred.pae, pred.tok_chain
+    n = len(chains)
+    if n < 2:
+        return None
+    k = min(n, 90)  # downsample for a legible, light SVG
+    idx = np.linspace(0, n - 1, k).astype(int)
+    sub = pae[np.ix_(idx, idx)]
+    vmax = float(np.nanmax(pae)) or 1.0
+    chain_at = chains[idx]
+    # chain letter -> unit label (first unit whose ids contain it)
+    lab: dict = {}
+    for u, cids in zip(pred.units, pred.ids):
+        for c in cids:
+            lab.setdefault(c, _unit_label(u))
+    cell = max(3.0, 360 / k)
+    left, top = 150, 92
+    grid = cell * k
+    W, H = left + grid + 40, top + grid + 60
+    body = [_txt(24, 28, f"Residue-level PAE  -  {esc(row['job'])}", weight="700", size=14),
+            _txt(24, 46, f"token x token expected position error (A); darker = more confident. "
+                 f"stage {stage} top hit.", fill="var(--text-secondary)")]
+    for a in range(k):
+        for b in range(k):
+            v = sub[a, b]
+            col = _seq_color(1 - (v / vmax))
+            body.append(f'<rect x="{left + b * cell:.1f}" y="{top + a * cell:.1f}" '
+                        f'width="{cell + 0.5:.1f}" height="{cell + 0.5:.1f}" fill="{col}"/>')
+    # chain-block separators + labels (where the sampled chain id changes)
+    bounds = [0] + [i for i in range(1, k) if chain_at[i] != chain_at[i - 1]] + [k]
+    for i in range(len(bounds) - 1):
+        lo, hi = bounds[i], bounds[i + 1]
+        mid = (lo + hi) / 2
+        name = lab.get(chain_at[lo], str(chain_at[lo]))
+        body.append(_txt(left - 8, top + mid * cell + 4, name, anchor="end", size=10, weight="600"))
+        x = left + mid * cell
+        body.append(f'<text x="{x:.1f}" y="{top - 8}" transform="rotate(-35 {x:.1f} {top - 8})" '
+                    f'font-size="10" font-weight="600" fill="var(--text-primary)">{esc(name)}</text>')
+        if i:  # divider lines
+            p = left + lo * cell
+            body.append(f'<line x1="{p:.1f}" y1="{top}" x2="{p:.1f}" y2="{top + grid:.1f}" '
+                        f'stroke="var(--surface-1)" stroke-width="1.5"/>')
+            body.append(f'<line x1="{left}" y1="{top + lo * cell:.1f}" x2="{left + grid:.1f}" '
+                        f'y2="{top + lo * cell:.1f}" stroke="var(--surface-1)" stroke-width="1.5"/>')
+    # legend: confident -> uncertain
+    ly = top + grid + 30
+    for i, s in enumerate(SEQ[::-1]):
+        body.append(_rect(left + i * 26, ly - 10, 26, 10, s, rx=0))
+    body.append(_txt(left, ly + 14, "confident (0 A)", size=9, fill="var(--text-secondary)"))
+    body.append(_txt(left + 26 * len(SEQ), ly + 14, f"uncertain ({vmax:.0f} A)", anchor="end",
+                     size=9, fill="var(--text-secondary)"))
+    return _svg(W, H, "".join(body), f"PAE {row['job']}")
+
+
+def fig_contacts(pred, stage: int, row: dict, cfg: dict) -> str | None:
+    """Per-residue contact track: for each residue of chain A, its strongest
+    contact probability to chain B (and vice versa). Residue-resolution footprint."""
+    import numpy as np
+    if len(pred.units) < 2:
+        return None
+    i, j = 0, 1
+    mi, mj = np.where(pred._mask(i))[0], np.where(pred._mask(j))[0]
+    if not len(mi) or not len(mj):
+        return None
+    thr = cfg["score"]["contact_prob"]
+    left, W, trh, gap = 150, 820, 90, 54
+    plot = W - left - 30
+    body = [_txt(24, 28, f"Per-residue contacts  -  {esc(row['job'])}", weight="700", size=14),
+            _txt(24, 46, f"each residue's strongest contact probability to the partner chain; "
+                 f"line = contact cutoff ({thr:g}).", fill="var(--text-secondary)")]
+    y = 78
+    for (a, b, ma, mb, col) in ((i, j, mi, mj, SEQ[4]), (j, i, mj, mi, CAT[1])):
+        ua = pred.units[a]
+        res = pred.tok_res[ma] + ua.offset
+        prob = pred.contacts[np.ix_(ma, mb)].max(axis=1)
+        lo, hi = int(res.min()), int(res.max())
+        span = max(1, hi - lo)
+        xr = lambda p: left + plot * (p - lo) / span  # noqa: E731
+        body.append(_txt(left, y - 6, f"{_unit_label(ua)}  ->  {_unit_label(pred.units[b])}",
+                         size=11, weight="600"))
+        base = y + trh
+        body.append(_rect(left, base, plot, 1, "var(--track)", rx=0))
+        ythr = base - trh * thr
+        body.append(f'<line x1="{left}" y1="{ythr:.1f}" x2="{left + plot}" y2="{ythr:.1f}" '
+                    f'stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="4 4"/>')
+        for p, pr in zip(res, prob):
+            x = xr(int(p))
+            h = trh * min(1.0, float(pr))
+            c = col if pr >= thr else "var(--track)"
+            body.append(f'<line x1="{x:.1f}" y1="{base:.1f}" x2="{x:.1f}" y2="{base - h:.1f}" '
+                        f'stroke="{c}" stroke-width="2"><title>residue {int(p)}: '
+                        f'contact {float(pr):.2f}</title></line>')
+        for tick in (lo, (lo + hi) // 2, hi):
+            body.append(_txt(xr(tick), base + 14, str(tick), anchor="middle", size=9,
+                             fill="var(--text-secondary)"))
+        y = base + gap
+    return _svg(W, y + 6, "".join(body), f"Contacts {row['job']}")
+
+
 # ----------------------------------------------------------------- HTML wrapper
 _CSS = """
 :root{color-scheme:light;--bg:#fbfbfa;--surface-1:#fff;--surface-2:#f4f6f8;
@@ -306,51 +447,189 @@ padding:16px 18px;margin:18px 0}
 .card h2{font-size:15px;margin:0 0 2px}.card p{color:var(--text-secondary);font-size:12.5px;margin:4px 0 12px}
 .draft{display:inline-block;background:var(--surface-2);border:1px solid var(--border);
 border-radius:999px;padding:2px 10px;font-size:11px;color:var(--text-secondary);margin-left:8px}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:4px 0 12px}
+.filters label{font-size:12px;color:var(--text-secondary)}
+.filters select,.filters input{font:inherit;font-size:12px;padding:4px 8px;border-radius:7px;
+border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary)}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+th{cursor:pointer;user-select:none;color:var(--text-secondary);font-weight:600;position:sticky;top:0;
+background:var(--surface-1)}
+th:hover{color:var(--text-primary)}th .ar{opacity:.5;font-size:10px}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--surface-2)}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.pos{color:var(--text-primary);font-weight:600}.tbl-wrap{max-height:420px;overflow:auto;border-radius:8px;
+border:1px solid var(--border)}.hitdot{color:#00b894;font-weight:700}
+.count{font-size:11px;color:var(--text-secondary);margin-left:8px}
+@keyframes fl{0%,100%{box-shadow:0 0 0 0 transparent}30%{box-shadow:0 0 0 3px var(--idr)}}
+.flash{animation:fl 1.3s ease-out}
 """
 
 
+_JS = r"""
+const DATA = __DATA__;
+const tbody = document.getElementById('hitbody');
+const markSel = document.getElementById('f-mark');
+const partSel = document.getElementById('f-part');
+const q = document.getElementById('f-q');
+const hitOnly = document.getElementById('f-hit');
+const countEl = document.getElementById('hitcount');
+let sortKey = 'score', sortDir = -1;
+const NUM = new Set(['score','delta','tokens']);
+function opts(sel, vals){ for(const v of vals){const o=document.createElement('option');
+  o.value=v; o.textContent=v==='*'?'all':v; sel.appendChild(o);} }
+opts(markSel, ['*', ...new Set(DATA.map(d=>d.mark).filter(m=>m&&m!=='-'))].filter((v,i,a)=>a.indexOf(v)===i));
+opts(partSel, ['*', ...new Set(DATA.map(d=>d.partner))].sort((a,b)=>a==='*'?-1:a.localeCompare(b)));
+function flash(id){ const el=document.getElementById(id); if(!el) return;
+  el.scrollIntoView({behavior:'smooth',block:'center'}); el.classList.remove('flash');
+  void el.offsetWidth; el.classList.add('flash'); }
+function jump(bait, partner){ for(const n of [bait, partner]){ if(document.getElementById('sticker-'+n)){ flash('sticker-'+n); return; } } }
+function render(){
+  const mk=markSel.value, pt=partSel.value, text=q.value.trim().toLowerCase(), ho=hitOnly.checked;
+  let rows=DATA.filter(d=> (mk==='*'||d.mark===mk) && (pt==='*'||d.partner===pt)
+    && (!ho||d.hit) && (!text|| (d.bait+' '+d.partner+' '+d.region).toLowerCase().includes(text)));
+  rows.sort((a,b)=>{ let x=a[sortKey], y=b[sortKey];
+    if(NUM.has(sortKey)){ x=x===''||x==null?-Infinity:+x; y=y===''||y==null?-Infinity:+y; }
+    else { x=(x||'').toString(); y=(y||'').toString(); }
+    return (x<y?-1:x>y?1:0)*sortDir; });
+  tbody.innerHTML='';
+  for(const d of rows){ const tr=document.createElement('tr'); tr.onclick=()=>jump(d.bait,d.partner);
+    const dm = d.delta===''||d.delta==null ? '' : (d.delta>0?'+':'')+(+d.delta).toFixed(3);
+    tr.innerHTML=`<td>${d.stage}</td><td class="pos">${d.bait}</td><td>${d.partner}</td>`
+      +`<td>${d.region}</td><td>${d.state}</td><td>${d.mark||'-'}</td>`
+      +`<td class="num">${d.score===''?'':(+d.score).toFixed(3)}</td>`
+      +`<td class="num">${dm}</td><td>${d.hit?'<span class=hitdot>&#9679;</span>':''}</td>`;
+    tbody.appendChild(tr); }
+  countEl.textContent = rows.length+' of '+DATA.length+' rows';
+}
+document.querySelectorAll('th[data-k]').forEach(th=>th.onclick=()=>{
+  const k=th.dataset.k; if(sortKey===k) sortDir=-sortDir; else {sortKey=k; sortDir=NUM.has(k)?-1:1;}
+  document.querySelectorAll('th .ar').forEach(a=>a.textContent='');
+  const ar=th.querySelector('.ar'); if(ar) ar.textContent = sortDir<0?' ▼':' ▲';
+  render(); });
+[markSel,partSel,hitOnly].forEach(e=>e.onchange=render); q.oninput=render;
+document.addEventListener('click',e=>{ const c=e.target.closest('.imcell');
+  if(c) jump(c.dataset.a, c.dataset.b); });
+render();
+"""
+
+
+def _hit_rows(cfg: dict, ents: dict) -> list[dict]:
+    """Flatten stage-1 pairs and stage-2 tiles into one list of dashboard rows."""
+    from .hypotheses import _CCD_MARK
+    rows = []
+    for stage, metric in ((1, cfg["stage1"]["metric"]), (2, cfg["stage2"]["metric"])):
+        for r in _read(run_dir(cfg, f"stage{stage}") / "scores.tsv"):
+            if stage == 2 and r.get("kind") != "tile":
+                continue
+            if stage == 2:
+                lo, hi = int(r["tile_start"]), int(r["tile_end"])
+                region = f"{lo}-{hi}"
+                marks = sorted({_CCD_MARK.get(s["ccd"], "")
+                                for s in ents.get(r["a"], {}).get("ptms", []) if lo <= s["pos"] <= hi} - {""})
+            else:
+                region = "full"
+                marks = sorted({_CCD_MARK.get(s["ccd"], "")
+                                for s in ents.get(r["a"], {}).get("ptms", [])} - {""})
+            rows.append({
+                "stage": stage, "bait": r["a"], "partner": r["b"], "region": region,
+                "state": r.get("state", ""), "mark": "/".join(marks),
+                "metric": metric, "score": r.get(metric, ""), "delta": r.get("delta_mod", ""),
+                "tokens": r.get("tokens", ""), "hit": r.get("hit") == "True",
+            })
+    return rows
+
+
 def build(cfg: dict, ents: dict, sticker_entity: str | None = None) -> dict:
-    """Write report.html and the individual SVGs into <workdir>/figures. Returns
-    a dict of {name: path} for what was produced."""
+    """Write report.html (an interactive dashboard) and the individual SVGs into
+    <workdir>/figures. Returns a dict of {name: path} for what was produced."""
     out = workdir(cfg, "figures" + ("" if cfg["af3"].get("model", "af3") == "af3"
                                      else f"_{cfg['af3']['model']}"))
-    # choose the sticker-map subject: most-tiled protein with PTM sites, else most-tiled
     s2 = _read(run_dir(cfg, "stage2") / "scores.tsv")
-    tiled = {}
+    tiled: dict[str, int] = {}
     for r in s2:
         if r.get("kind") == "tile" and r["a"] in ents:
             tiled[r["a"]] = tiled.get(r["a"], 0) + 1
-    if not sticker_entity and tiled:
-        sticker_entity = max(sorted(tiled), key=lambda n: (bool(ents[n].get("ptms")), tiled[n]))
-    figs = {
-        "funnel": ("Screen funnel", "How many pairs/tiles were scored and how many passed "
-                   "the stage threshold.", fig_funnel(cfg)),
-        "interactions": ("Interaction map", "Best stage-1 score for every pair; a ring marks a "
-                         "hit. This is the screen's 'who binds whom'.", fig_interactions(cfg)),
-        "stickermap": (f"Sticker map{f' ({sticker_entity})' if sticker_entity else ''}",
-                       "Where along the sequence each partner's interface falls, over domains, "
-                       "IDRs and PTM sites.", fig_sticker(cfg, sticker_entity, ents) if sticker_entity else None),
-        "ptm_switch": ("PTM-dependent change", "delta_mod per modified tile: the PTM-dependent "
-                       "hypotheses, each needing a wet-lab test.", fig_switch(cfg, ents)),
-        "benchmark": ("Benchmark", "ROC and precision-recall from the positive/decoy set: which "
-                      "metric and threshold to trust.", fig_benchmark(cfg)),
-    }
+    # sticker map for every tiled protein (PTM-bearing first), each anchored for click-through
+    subjects = sorted(tiled, key=lambda n: (not ents[n].get("ptms"), -tiled[n], n))
+    if sticker_entity:
+        subjects = [sticker_entity] if sticker_entity in tiled else subjects
+
+    # residue-resolution figures from the top hit's AF3 model files (if present)
+    loaded = _load_pred(cfg, ents)
+    pae_svg = contacts_svg = None
+    if loaded:
+        pred, stage, row = loaded
+        pae_svg = fig_pae(pred, stage, row)
+        contacts_svg = fig_contacts(pred, stage, row, cfg)
+
     written: dict[str, str] = {}
-    cards = []
-    for key, (title, blurb, svg) in figs.items():
+    cards: list[str] = []
+
+    def add(key, title, blurb, svg, anchor=""):
         if not svg:
-            continue
+            return
         (out / f"{key}.svg").write_text(svg)
         written[key] = str(out / f"{key}.svg")
-        cards.append(f'<section class="card"><h2>{esc(title)}<span class="draft">draft</span></h2>'
+        aid = f' id="{anchor}"' if anchor else ""
+        cards.append(f'<section class="card"{aid}><h2>{esc(title)}<span class="draft">draft</span></h2>'
                      f'<p>{esc(blurb)}</p>{svg}</section>')
+
+    add("funnel", "Screen funnel", "How many pairs/tiles were scored and how many passed the "
+        "stage threshold.", fig_funnel(cfg))
+    add("interactions", "Interaction map", "Best stage-1 score for every pair; a ring marks a hit. "
+        "Click a cell to jump to that protein's sticker map.", fig_interactions(cfg))
+
+    # --- interactive hit table ------------------------------------------------
+    data = _hit_rows(cfg, ents)
+    if data:
+        table = (
+            '<section class="card"><h2>Hit table<span class="draft">interactive</span></h2>'
+            '<p>Every scored pair and tile. Filter by mark or partner, sort any column, click a '
+            'row to jump to the bait\'s sticker map.<span class="count" id="hitcount"></span></p>'
+            '<div class="filters">'
+            '<label>mark <select id="f-mark"></select></label>'
+            '<label>partner <select id="f-part"></select></label>'
+            '<label>search <input id="f-q" type="search" placeholder="bait / partner / region"></label>'
+            '<label><input id="f-hit" type="checkbox"> hits only</label></div>'
+            '<div class="tbl-wrap"><table><thead><tr>'
+            '<th data-k="stage">stage<span class="ar"></span></th>'
+            '<th data-k="bait">bait<span class="ar"></span></th>'
+            '<th data-k="partner">partner<span class="ar"></span></th>'
+            '<th data-k="region">region<span class="ar"></span></th>'
+            '<th data-k="state">state<span class="ar"></span></th>'
+            '<th data-k="mark">mark<span class="ar"></span></th>'
+            '<th data-k="score">score<span class="ar">&#9660;</span></th>'
+            '<th data-k="delta">&#916;mod<span class="ar"></span></th>'
+            '<th data-k="hit">hit<span class="ar"></span></th>'
+            '</tr></thead><tbody id="hitbody"></tbody></table></div></section>')
+        cards.append(table)
+
+    for ent in subjects:
+        svg = fig_sticker(cfg, ent, ents)
+        add(f"sticker_{ent}", f"Sticker map ({ent})",
+            "Where along the sequence each partner's interface falls, over domains, IDRs and PTM "
+            "sites.", svg, anchor=f"sticker-{ent}")
+
+    add("ptm_switch", "PTM-dependent change", "delta_mod per modified tile: the PTM-dependent "
+        "hypotheses, each needing a wet-lab test.", fig_switch(cfg, ents))
+    add("pae", "Residue-level PAE", "Token x token predicted aligned error for the top hit, read "
+        "from the AF3 model files. A dark off-diagonal block is the interface.", pae_svg)
+    add("contacts", "Per-residue contacts", "Each residue's strongest contact to the partner chain "
+        "for the top hit: the interface at residue resolution.", contacts_svg)
+    add("benchmark", "Benchmark", "ROC and precision-recall from the positive/decoy set: which "
+        "metric and threshold to trust.", fig_benchmark(cfg))
+
+    script = ""
+    if data:
+        script = f'<script>{_JS.replace("__DATA__", json.dumps(data))}</script>'
     page = (f'<!doctype html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>stickermap figures</title><style>{_CSS}</style></head><body><div class="wrap">'
-            f'<h1>stickermap screen figures</h1>'
+            f'<h1>stickermap screen dashboard</h1>'
             f'<p class="sub">Auto-generated from the stage and benchmark tables. These are drafts '
             f'from the current work directory; a figure never states more than its table.</p>'
-            f'{"".join(cards)}</div></body></html>')
+            f'{"".join(cards)}</div>{script}</body></html>')
     (out / "report.html").write_text(page)
     written["report"] = str(out / "report.html")
     return written

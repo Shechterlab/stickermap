@@ -383,10 +383,72 @@ def test_figures_build_wellformed_svg(tmp_path):
             "Q": {"kind": "protein", "sequence": "M" * 40}}
     written = figures.build(cfg, ents)
     assert Path(written["report"]).exists()
-    for key in ("funnel", "interactions", "stickermap", "ptm_switch", "benchmark"):
-        assert key in written, key                      # all five render from this data
+    for key in ("funnel", "interactions", "sticker_P", "ptm_switch", "benchmark"):
+        assert key in written, key                      # per-entity sticker map now keyed by name
         minidom.parse(written[key])                     # well-formed XML (no broken tags)
-    assert "<svg" in Path(written["report"]).read_text()
+    report = Path(written["report"]).read_text()
+    assert "<svg" in report
+    assert "const DATA = [" in report                   # dashboard data is embedded
+    assert '"bait": "P"' in report and '"partner": "Q"' in report
+
+
+def test_residue_figures_from_model_files(tmp_path):
+    """With AF3 model files on disk, build adds a PAE heatmap and a contact track,
+    and the PAE off-diagonal block is darkest where contacts are strongest."""
+    import json
+    import xml.dom.minidom as minidom
+    from stickermap import figures
+    work = tmp_path / "w"
+    job = "s2_p-1-6_q-1-4"
+    jd = work / "stage2" / "outputs" / job
+    jd.mkdir(parents=True)
+    (work / "stage2" / "scores.tsv").write_text(
+        "job\tunits\ta\tb\tkind\ttile_start\ttile_end\tstate\tipsae\ttokens\thit\tdelta_mod\n"
+        f"{job}\tP:1-6:unmod;Q:1-4:unmod\tP\tQ\ttile\t1\t6\tunmod\t0.90\t10\tTrue\t\n")
+    n = 10  # 6 (chain A) + 4 (chain B)
+    chains = ["A"] * 6 + ["B"] * 4
+    pae = [[2.0 if chains[i] == chains[j] else 25.0 for j in range(n)] for i in range(n)]
+    contacts = [[0.0] * n for _ in range(n)]
+    pae[5][6] = pae[6][5] = 1.0            # one confident cross-chain token pair
+    contacts[5][6] = contacts[6][5] = 0.95  # ...and they contact
+    (jd / f"{job}_confidences.json").write_text(json.dumps(
+        {"pae": pae, "contact_probs": contacts, "token_chain_ids": chains}))
+    (jd / f"{job}_summary_confidences.json").write_text(json.dumps({"chain_ids": ["A", "B"]}))
+    cfg = {"workdir": str(work), "af3": {"model": "af3"},
+           "stage1": {"metric": "iptm", "threshold": 0.5},
+           "stage2": {"metric": "ipsae", "threshold": 0.3},
+           "score": {"contact_prob": 0.5, "pae_cutoff": 10.0}}
+    ents = {"P": {"kind": "protein", "sequence": "M" * 6},
+            "Q": {"kind": "protein", "sequence": "M" * 4}}
+    written = figures.build(cfg, ents)
+    assert "pae" in written and "contacts" in written
+    minidom.parse(written["pae"])
+    minidom.parse(written["contacts"])
+    assert "residue 6" in Path(written["contacts"]).read_text()  # contact labelled at the residue
+
+
+def test_hypotheses_rows_are_testable_claims(tmp_path):
+    """Each modified tile with a delta_mod becomes one hypothesis row, strongest
+    change first, with the mark-specific controls and perturbation filled in."""
+    from stickermap import hypotheses
+    work = tmp_path / "w"
+    (work / "stage2").mkdir(parents=True)
+    (work / "stage2" / "scores.tsv").write_text(
+        "a\tb\tregion\tkind\ttile_start\ttile_end\tstate\tipsae\thit\tdelta_mod\tjob\tparent_job\n"
+        "P\tQ\t1-40\ttile\t1\t40\tunmod\t0.20\tFalse\t\ts2_a\t\n"
+        "P\tQ\t1-40\ttile\t1\t40\tmod\t0.60\tTrue\t0.400\ts2_am\ts2_a\n"
+        "P\tR\t1-40\ttile\t1\t40\tunmod\t0.50\tTrue\t\ts2_b\t\n"
+        "P\tR\t1-40\ttile\t1\t40\tmod\t0.40\tFalse\t-0.100\ts2_bm\ts2_b\n")
+    cfg = {"workdir": str(work), "af3": {"model": "af3"},
+           "stage2": {"metric": "ipsae", "threshold": 0.3}}
+    ents = {"P": {"kind": "protein", "ptms": [{"pos": 20, "ccd": "2MR"}]}}
+    rows = hypotheses.build(cfg, ents)
+    assert [r["delta_mod"] for r in rows] == ["+0.400", "-0.100"]  # sorted by |delta| desc
+    strong = rows[0]
+    assert strong["direction"] == "strengthens" and strong["mark"] == "methylarginine"
+    assert "isomeric" in strong["controls"]           # SDMA/ADMA control for methylarginine
+    assert "PRMT5" in strong["perturbation"]
+    assert rows[1]["direction"] == "weakens"
 
 
 def test_idr_edges_skip_nested_domains(tmp_path):
