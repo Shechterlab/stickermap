@@ -1,6 +1,6 @@
 {
   "proteins": {
-    "SMN1":   {"uniprot": "Q16637"},
+    "SMN1":   {"uniprot": "Q16637", "reads": ["methylarginine"]},
     "SNRPD3": {"uniprot": "P62318",
                "ptms": [{"pos": 110, "type": "SDMA"}, {"pos": 112, "type": "SDMA"},
                         {"pos": 114, "type": "SDMA"}, {"pos": 118, "type": "SDMA"}]},
@@ -8,7 +8,7 @@
                "ptms": [{"pos": 110, "type": "ADMA"}, {"pos": 112, "type": "ADMA"},
                         {"pos": 114, "type": "ADMA"}, {"pos": 118, "type": "ADMA"}]},
     "FUS":    {"uniprot": "P35637", "ptms_from_uniprot": ["dimethylarginine", "methylarginine"]},
-    "TDRD3":  {"uniprot": "Q9H7E2"},
+    "TDRD3":  {"uniprot": "Q9H7E2", "reads": ["methylarginine"]},
     "NPM1":   {"uniprot": "P06748",
                "domains": {"oligomerisation": {"range": [1, 120], "copies": 5},
                            "c_terminal": [243, 294]},

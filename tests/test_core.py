@@ -352,6 +352,43 @@ def test_site_interaction_benchmark(tmp_path):
     assert dec[0]["group"] == pos[0]["group"]                  # matched set
 
 
+def test_figures_build_wellformed_svg(tmp_path):
+    """figures.build writes report.html + per-figure SVGs, all well-formed XML."""
+    import xml.dom.minidom as minidom
+    from stickermap import figures
+    work = tmp_path / "w"
+    (work / "stage1").mkdir(parents=True)
+    (work / "stage2").mkdir()
+    (work / "benchmark").mkdir()
+    (work / "stage1" / "scores.tsv").write_text(
+        "a\tb\tstate\tiptm\thit\n"
+        "P\tQ\tunmod\t0.80\tTrue\n"
+        "P\tR\tunmod\t0.20\tFalse\n")
+    (work / "stage2" / "scores.tsv").write_text(
+        "a\tb\tkind\ttile_start\ttile_end\tstate\tipsae\thit\tdelta_mod\n"
+        "P\tQ\ttile\t1\t40\tunmod\t0.10\tFalse\t\n"
+        "P\tQ\ttile\t1\t40\tmod\t0.35\tTrue\t0.250\n")
+    (work / "benchmark" / "curves.tsv").write_text(
+        "stage\tmetric\tthreshold\tprecision\trecall\tfpr\ttp\tfp\n"
+        "1\tiptm\t0.5\t1.0\t1.0\t0.0\t1\t0\n"
+        "1\tiptm\t0.9\t1.0\t0.0\t0.0\t0\t0\n")
+    (work / "benchmark" / "summary.tsv").write_text(
+        "stage\tmetric\tn_positive\tn_decoy\tauroc\n1\tiptm\t1\t1\t1.0\n")
+    cfg = {"workdir": str(work), "af3": {"model": "af3"},
+           "stage1": {"metric": "iptm", "threshold": 0.5},
+           "stage2": {"metric": "ipsae", "threshold": 0.3}}
+    ents = {"P": {"kind": "protein", "sequence": "M" * 60,
+                  "domains": [{"start": 10, "end": 30, "copies": 1}],
+                  "idrs": [[31, 60]], "ptms": [{"pos": 45, "ccd": "2MR"}]},
+            "Q": {"kind": "protein", "sequence": "M" * 40}}
+    written = figures.build(cfg, ents)
+    assert Path(written["report"]).exists()
+    for key in ("funnel", "interactions", "stickermap", "ptm_switch", "benchmark"):
+        assert key in written, key                      # all five render from this data
+        minidom.parse(written[key])                     # well-formed XML (no broken tags)
+    assert "<svg" in Path(written["report"]).read_text()
+
+
 def test_idr_edges_skip_nested_domains(tmp_path):
     from stickermap import entities
     cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),

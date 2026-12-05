@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import (assemble, benchmark, combos, entities, interactions, scheduler, score,
+from . import (assemble, benchmark, combos, entities, figures, interactions, scheduler, score,
                sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
@@ -459,6 +459,11 @@ def cmd_report(cfg, args):
     print(f"Wrote {out}")
 
 
+def cmd_figures(cfg, args):
+    written = figures.build(cfg, entities.load(cfg), sticker_entity=args.entity)
+    print(f"Wrote {len(written) - 1} figures + report: {written.get('report')}")
+
+
 def cmd_score(cfg, args):
     stage = args.stage
     rows = _need(_stage_file(cfg, stage, "combos.tsv"), "Run pairs/tiles/sets first.")
@@ -547,6 +552,9 @@ def main(argv=None):
     p.set_defaults(fn=cmd_controls)
     p = sub.add_parser("report", help="write work/REPORT.md: claim levels, empirical FDR, controls")
     p.set_defaults(fn=cmd_report)
+    p = sub.add_parser("figures", help="draft SVG figures + an HTML report from the stage/benchmark tables")
+    p.add_argument("--entity", help="protein for the sticker map (default: most-tiled with PTM sites)")
+    p.set_defaults(fn=cmd_figures)
     p = sub.add_parser("context-nucleic-acids",
                        help="stage 0: RNA/DNA entities from PDB contact windows and RNA Bind-n-Seq")
     p.add_argument("--kinds", default="rna", help="rna, dna or rna,dna (DNA is duplex unless --ss-dna)")

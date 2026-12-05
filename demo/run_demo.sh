@@ -21,3 +21,4 @@ $S bench-score          # add --apply to use calibrated thresholds (needs a real
 $S submit --step s1     # prints the submission (site: mock = local; site: einstein = sbatch)
 $S controls --isomeric   # token-matched SDMA/ADMA control entities (if any methylarginine sites)
 $S report                # work/REPORT.md: claim levels, empirical FDR, controls checklist
+$S figures               # work/figures/report.html + per-figure SVGs (open report.html)
