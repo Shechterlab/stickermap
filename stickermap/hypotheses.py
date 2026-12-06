@@ -60,6 +60,11 @@ def build(cfg: dict, entities: dict) -> list[dict]:
             continue
         twin = unmod.get((r["a"], r["tile_start"], r["tile_end"], r["b"]))
         d = float(r["delta_mod"])
+        # a PTM-dependent hypothesis needs both an interface (a hit in either state)
+        # and a PTM effect (a non-zero change); a no-change non-hit is not a lead
+        hit = r.get("hit") == "True" or (twin or {}).get("hit") == "True"
+        if d == 0 or not hit:
+            continue
         ent = entities.get(r["a"], {})
         mark, sites = _marks_in(ent, int(r["tile_start"]), int(r["tile_end"]))
         better_low = metric == "pae_min"

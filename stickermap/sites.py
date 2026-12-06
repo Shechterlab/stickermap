@@ -7,11 +7,35 @@ together. Three-unit jobs then test those predictions.
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
 from pathlib import Path
 
 from .common import Unit, job_name, parse_ranges, ranges_str, run_dir
 from .score import Prediction, passes
+
+
+def molecular_identity(entities: dict | None) -> dict[str, str]:
+    """entity name -> a key that is the same molecule in any modification or
+    control state: its base UniProt accession, else its sequence, else its name.
+    Used to stop a protein's PTM-state / isomeric-control twins (same UniProt,
+    same sequence, e.g. SNRPD3 and SNRPD3_ADMA) counting as separate partners."""
+    out: dict[str, str] = {}
+    for name, e in (entities or {}).items():
+        acc = (e.get("uniprot") or "").split("-")[0].upper()
+        seq = e.get("sequence") or ""
+        out[name] = acc or (f"seq:{hashlib.sha1(seq.encode()).hexdigest()[:12]}" if seq else name)
+    return out
+
+
+def _rep_names(identity: dict[str, str]) -> dict[str, str]:
+    """A display name for each identity key: the shortest entity name it covers
+    (so {SNRPD3, SNRPD3_ADMA} shows as SNRPD3)."""
+    rep: dict[str, str] = {}
+    for name, key in identity.items():
+        if key not in rep or (len(name), name) < (len(rep[key]), rep[key]):
+            rep[key] = name
+    return rep
 
 SET_COLS = ["job", "units", "set_id", "hub_state", "hub", "hub_unit", "partner_1", "partner_2",
             "expectation", "interface_1", "interface_2"]
@@ -69,16 +93,24 @@ def site_rows(sites: list[dict]) -> list[dict]:
              "interfaces": ",".join(m["interface"] for m in s["members"])} for s in sites]
 
 
-def valency_rows(sites: list[dict]) -> list[dict]:
+def valency_rows(sites: list[dict], identity: dict[str, str] | None = None) -> list[dict]:
+    """Sites and partners per entity, counting a protein's PTM-state/control twins
+    as one molecule (so SNRPD3 vs SNRPD3_ADMA is not a contested site)."""
+    identity = identity or {}
+    rep = _rep_names(identity)
     rows = {}
     for s in sites:
+        bait = identity.get(s["entity"], s["entity"])
         r = rows.setdefault(s["entity"], {"entity": s["entity"], "n_sites": 0, "partners": set(),
                                           "contested_sites": 0})
-        partners = {Unit.parse(m["partner"]).entity for m in s["members"]}
+        partners = {identity.get(Unit.parse(m["partner"]).entity, Unit.parse(m["partner"]).entity)
+                    for m in s["members"]}
+        partners.discard(bait)                      # a molecule's own twin is not a partner
         r["n_sites"] += 1
         r["partners"] |= partners
         r["contested_sites"] += len(partners) > 1
-    return [{**r, "n_partners": len(r["partners"]), "partners": ",".join(sorted(r["partners"]))}
+    return [{**r, "n_partners": len(r["partners"]),
+             "partners": ",".join(sorted(rep.get(k, k) for k in r["partners"]))}
             for r in rows.values()]
 
 
@@ -98,7 +130,8 @@ def _flip_state(unit_str: str, state: str) -> str:
 
 
 def build_sets(sites: list[dict], max_per_hub: int,
-               modifiable: set[tuple[str, int, int]] = frozenset()) -> tuple[list[dict], int]:
+               modifiable: set[tuple[str, int, int]] = frozenset(),
+               identity: dict[str, str] | None = None) -> tuple[list[dict], int]:
     """Three-unit jobs: one hub construct plus two partners.
 
     Only partner pairs that bind the *same* hub construct are testable here;
@@ -106,18 +139,28 @@ def build_sets(sites: list[dict], max_per_hub: int,
     When the hub is a tile that carries a PTM (``modifiable``), the set is also
     emitted with the hub in its modified state and the same ``set_id``, so stage
     3 can ask whether the mark retunes the competition (PTM-switched valency).
+    PTM-state / control twins of one molecule (same ``identity``) are never
+    paired against each other or against their own hub.
     """
+    identity = identity or {}
+
+    def ident(unit_str: str) -> str:
+        ent = Unit.parse(unit_str).entity
+        return identity.get(ent, ent)
+
     by_entity: dict[str, list[tuple[str, dict]]] = {}
     for s in sites:
         for m in s["members"]:
             by_entity.setdefault(s["entity"], []).append((s["site"], m))
     rows, untested, seen, n_set = {}, 0, set(), 0
     for hub, items in by_entity.items():
+        hub_id = identity.get(hub, hub)
+        items = [(site, m) for site, m in items if ident(m["partner"]) != hub_id]  # not the hub's own twin
         candidates = []
         for (site1, m1), (site2, m2) in itertools.combinations(items, 2):
-            # same partner protein (incl. a tile vs its own modified twin, or two
+            # same molecule as a partner (a protein's PTM-state/control twin, or two
             # overlapping tiles of one protein) is not a two-partner competition test
-            if Unit.parse(m1["partner"]).entity == Unit.parse(m2["partner"]).entity:
+            if ident(m1["partner"]) == ident(m2["partner"]):
                 continue
             if m1["unit"] != m2["unit"]:
                 untested += 1
@@ -143,10 +186,11 @@ def build_sets(sites: list[dict], max_per_hub: int,
                              "expectation": expectation, "interface_1": m1["interface"],
                              "interface_2": m2["interface"]}
 
-            job, row = _row(m1["unit"], "unmod")
-            rows[job] = row
             hu = Unit.parse(m1["unit"])
-            if hu.kind == "protein" and (hu.entity, hu.start, hu.end) in modifiable:
+            job, row = _row(m1["unit"], hu.state)        # state from the unit, not hard-coded
+            rows[job] = row
+            if hu.kind == "protein" and hu.state == "unmod" \
+                    and (hu.entity, hu.start, hu.end) in modifiable:
                 mjob, mrow = _row(_flip_state(m1["unit"], "mod"), "mod")
                 rows.setdefault(mjob, mrow)
     return list(rows.values()), untested
@@ -175,23 +219,31 @@ def sets_ptm_delta(rows: list[dict], metric: str) -> list[dict]:
     return rows
 
 
-def ladder_rows(sites: list[dict]) -> list[dict]:
-    """Competition ladder: at each contested site, partners ranked by interface
-    score, with an occupancy proxy = score / the strongest competitor's score.
-    A confidence-based ordering, not a measured affinity."""
+def ladder_rows(sites: list[dict], identity: dict[str, str] | None = None) -> list[dict]:
+    """Competition ladder: at each contested site, the competing molecules ranked
+    by interface-confidence score, with a proxy = score / the strongest's score.
+    A confidence ordering, not a measured affinity or occupancy. PTM-state/control
+    twins of one molecule are collapsed (best score kept), and a molecule is never
+    listed as a competitor against its own site."""
+    identity = identity or {}
+    rep = _rep_names(identity)
     out = []
     for s in sites:
-        best: dict[str, tuple[float, str]] = {}
+        bait = identity.get(s["entity"], s["entity"])
+        best: dict[str, tuple[float, str, str]] = {}
         for m in s["members"]:
-            p = Unit.parse(m["partner"]).entity
-            if m["score"] > best.get(p, (-1.0, ""))[0]:
-                best[p] = (m["score"], m["interface"])
+            ent = Unit.parse(m["partner"]).entity
+            k = identity.get(ent, ent)
+            if k == bait:                       # a molecule's own twin is not a competitor
+                continue
+            if m["score"] > best.get(k, (-1.0, "", ""))[0]:
+                best[k] = (m["score"], m["interface"], rep.get(k, ent))
         if len(best) < 2:                       # a ladder needs competitors
             continue
         top = max(v[0] for v in best.values()) or 1.0
-        for rank, (p, (sc, itf)) in enumerate(sorted(best.items(), key=lambda kv: -kv[1][0]), 1):
+        for rank, (k, (sc, itf, label)) in enumerate(sorted(best.items(), key=lambda kv: -kv[1][0]), 1):
             out.append({"entity": s["entity"], "site": s["site"],
-                        "residues": ranges_str(s["residues"]), "rank": rank, "partner": p,
+                        "residues": ranges_str(s["residues"]), "rank": rank, "partner": label,
                         "interface": itf, "score": round(sc, 3),
                         "occupancy_proxy": round(sc / top, 3)})
     return out

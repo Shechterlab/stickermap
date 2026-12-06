@@ -348,12 +348,13 @@ def cmd_sets(cfg, args):
         row["modulators"] = ",".join(map(sitecontext.label, near))
     write_tsv(_stage_file(cfg, 3, "sites.tsv"), site_table,
               ["entity", "site", "residues", "n_interfaces", "partners", "modulators", "interfaces"])
-    write_tsv(_stage_file(cfg, 3, "valency.tsv"), sites.valency_rows(found),
+    identity = sites.molecular_identity(ents)   # collapse PTM-state / control twins of one molecule
+    write_tsv(_stage_file(cfg, 3, "valency.tsv"), sites.valency_rows(found, identity),
               ["entity", "n_sites", "n_partners", "contested_sites", "partners"])
-    ladder = sites.ladder_rows(found)
+    ladder = sites.ladder_rows(found, identity)
     write_tsv(_stage_file(cfg, 3, "ladder.tsv"), ladder, sites.SITE_LADDER_COLS)
     modifiable = sites.modifiable_hubs(s2)
-    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"], modifiable)
+    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"], modifiable, identity)
     write_tsv(_stage_file(cfg, 3, "combos.tsv"), rows, sites.SET_COLS)
     mod_sets = sum(r["hub_state"] == "mod" for r in rows)
     print(f"stage 3: {len(interfaces)} interfaces, {len(found)} sites, {len(rows)} three-unit jobs "

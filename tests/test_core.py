@@ -493,6 +493,37 @@ def test_stage3_ptm_switched_valency_and_ladder():
     assert ladder[0]["occupancy_proxy"] == 1.0 and ladder[1]["occupancy_proxy"] == 0.5
 
 
+def test_twin_collapse_by_molecular_identity():
+    """PTM-state / control twins of one molecule (same UniProt) collapse to one
+    partner in valency, the ladder, and set construction."""
+    from stickermap import sites
+    ents = {
+        "BAIT": {"kind": "protein", "uniprot": "P1", "sequence": "M" * 50},
+        "PX": {"kind": "protein", "uniprot": "P2", "sequence": "AAA"},
+        "PX_ADMA": {"kind": "protein", "uniprot": "P2", "sequence": "AAA"},  # same molecule
+    }
+    identity = sites.molecular_identity(ents)
+    assert identity["PX"] == identity["PX_ADMA"] == "P2"
+    members = [
+        {"interface": "i1", "unit": "BAIT:1-50:unmod", "partner": "PX:1-3:unmod",
+         "footprint": {5}, "score": 0.8},
+        {"interface": "i2", "unit": "BAIT:1-50:unmod", "partner": "PX_ADMA:1-3:unmod",
+         "footprint": {5}, "score": 0.4},
+    ]
+    found = [{"entity": "BAIT", "site": "BAIT.site1", "members": members, "residues": {5}}]
+
+    val = sites.valency_rows(found, identity)[0]
+    assert val["n_partners"] == 1 and val["contested_sites"] == 0  # one molecule, not contested
+    assert val["partners"] == "PX"                                 # shortest name represents
+
+    assert sites.ladder_rows(found, identity) == []               # only one distinct competitor
+    rows, _ = sites.build_sets(found, 20, identity=identity)
+    assert rows == []                                             # a twin pair is not a competition
+
+    # without the identity map the twins look like two partners (the pre-fix behaviour)
+    assert sites.valency_rows(found)[0]["n_partners"] == 2
+
+
 def test_idr_edges_skip_nested_domains(tmp_path):
     from stickermap import entities
     cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),

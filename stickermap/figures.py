@@ -78,7 +78,7 @@ def _tip(label: str) -> str:
 # ---------------------------------------------------------------- figure: funnel
 def fig_funnel(cfg: dict) -> str | None:
     stages = []
-    for s in (1, 2, 3):
+    for s in (1, 2):  # stage 3 has verdicts (compete / co-bind), not a hit threshold
         rows = _read(run_dir(cfg, f"stage{s}") / "scores.tsv")
         if not rows:
             continue
@@ -141,24 +141,60 @@ def fig_interactions(cfg: dict) -> str | None:
 
 
 # ------------------------------------------------------------- figure: stickermap
+def _partner_unit(r: dict) -> str:
+    """The partner's unit string (with its range/copies) from the job's units, so
+    two constructs of one partner are told apart. Falls back to the partner name."""
+    for u in (r.get("units") or "").split(";"):
+        u = u.strip()
+        if not u:
+            continue
+        try:
+            if Unit.parse(u).entity == r["b"]:
+                return u
+        except (ValueError, IndexError, SystemExit):
+            continue
+    return r["b"]
+
+
+def _construct_label(unit_str: str) -> str:
+    try:
+        u = Unit.parse(unit_str)
+    except (ValueError, IndexError, SystemExit):
+        return unit_str
+    if u.kind in ("rna", "dna"):
+        return f"{u.kind}:{u.entity}"
+    return f"{u.entity} {u.start}-{u.end}" + (f" x{u.copies}" if u.copies > 1 else "")
+
+
 def fig_sticker(cfg: dict, entity: str, ents: dict) -> str | None:
-    rows = [r for r in _read(run_dir(cfg, "stage2") / "scores.tsv")
-            if r["a"] == entity and r.get("kind") == "tile"]
-    ent = ents.get(entity)
-    if not rows or not ent:
-        return None
     metric = cfg["stage2"]["metric"]
     thr = float(cfg["stage2"]["threshold"])
+    ent = ents.get(entity)
+    rows = [r for r in _read(run_dir(cfg, "stage2") / "scores.tsv")
+            if r["a"] == entity and r.get("kind") in ("tile", "domain")]
+    if not ent:
+        return None
+    # group by partner CONSTRUCT (not just entity), drop 0-score (no interface) so
+    # tiles of different constructs never share a lane and overpaint each other
+    lanes: dict[str, list[dict]] = {}
+    for r in rows:
+        if r.get("state") == "mod" or _f(r, metric) <= 0:
+            continue
+        lanes.setdefault(_partner_unit(r), []).append(r)
+    if not lanes:
+        return None
+    order = sorted(lanes)
     L = len(ent["sequence"])
-    partners = sorted({r["b"] for r in rows})
-    left, top, lane, W = 120, 96, 30, 820
+    left, top, lane, W = 150, 96, 30, 820
     plot = W - left - 30
     xs = lambda p: left + plot * (p - 1) / max(1, L - 1)  # residue -> x  # noqa: E731
-    H = top + lane * len(partners) + 70
+    H = top + lane * len(order) + 70
+    vmax = max((_f(r, metric) for rs in lanes.values() for r in rs), default=0.0) or 1.0
     body = [_txt(left, 28, f"{entity}: where each partner binds along the sequence",
                  weight="700", size=14),
             _txt(left, 46, f"tile colour = {metric} (darker = stronger); outline = hit (>= {thr:g}); "
-                 "pins = PTM sites", fill="var(--text-secondary)")]
+                 "pins = PTM sites. 0-score (no interface) tiles omitted.",
+                 fill="var(--text-secondary)")]
     # backbone: domains (solid) and IDRs (light), with a residue axis
     axis_y = top - 18
     body.append(_rect(left, axis_y, plot, 6, "var(--track)", rx=3))
@@ -169,27 +205,25 @@ def fig_sticker(cfg: dict, entity: str, ents: dict) -> str | None:
                           "var(--text-secondary)", rx=3, tip=f"domain {d['start']}-{d['end']}"))
     for p in ent.get("ptms", []):  # PTM pins above the axis
         x = xs(p["pos"])
-        label = f"{p['ccd']} @ {p['pos']}"
+        pin = f"{p['ccd']} @ {p['pos']}"
         body.append(f'<line x1="{x:.1f}" y1="{axis_y - 10}" x2="{x:.1f}" y2="{axis_y - 2}" '
                     f'stroke="{DIV_GAIN}" stroke-width="2"/>')
         body.append(f'<circle cx="{x:.1f}" cy="{axis_y - 12}" r="3" fill="{DIV_GAIN}">'
-                    f'{_tip(label)}</circle>')
-    # one lane per partner, tiles positioned by residue and coloured by score
-    vmax = max((_f(r, metric) for r in rows), default=0.0) or 1.0
-    for i, part in enumerate(partners):
+                    f'{_tip(pin)}</circle>')
+    # one lane per partner construct; draw strongest last so a hit is never hidden
+    for i, unit_str in enumerate(order):
         y = top + lane * i
-        body.append(_txt(left - 10, y + lane * 0.6, part, anchor="end", size=11, weight="600"))
-        for r in rows:
-            if r["b"] != part or r.get("state") == "mod":
-                continue
+        label = _construct_label(unit_str)
+        body.append(_txt(left - 10, y + lane * 0.6, label, anchor="end", size=10, weight="600"))
+        for r in sorted(lanes[unit_str], key=lambda r: _f(r, metric)):
             s, e = int(r["tile_start"]), int(r["tile_end"])
             v = _f(r, metric)
-            x0, x1 = xs(s), xs(e)
-            out = f'stroke="var(--text-primary)" stroke-width="1.5"' if v >= thr and thr > 0 else ""
-            body.append(_rect(x0, y + 4, x1 - x0, lane - 10, _seq_color(v / vmax), rx=3,
-                              attrs=out, tip=f"{entity} {s}-{e} x {part}: {metric} {v:.3f}"))
-    # residue ticks
-    for p in range(0, L + 1, max(20, (L // 6 // 20) * 20 or 20)):
+            hit = v >= thr and thr > 0
+            out = ('stroke="var(--text-primary)" stroke-width="1.5" fill-opacity="0.95"'
+                   if hit else 'fill-opacity="0.8"')
+            body.append(_rect(xs(s), y + 4, xs(e) - xs(s), lane - 10, _seq_color(v / vmax), rx=3,
+                              attrs=out, tip=f"{entity} {s}-{e} x {label}: {metric} {v:.3f}"))
+    for p in range(0, L + 1, max(20, (L // 6 // 20) * 20 or 20)):  # residue ticks
         if p == 0:
             p = 1
         body.append(_txt(xs(p), H - 40, str(p), anchor="middle", size=10, fill="var(--text-secondary)"))
@@ -217,7 +251,7 @@ def fig_switch(cfg: dict, ents: dict) -> str | None:
     items.sort(key=lambda t: t[3])
     left, top, rowh, W = 300, 92, 26, 720
     plot = W - left - 70
-    vmax = max([v for _, u, v, _ in items] + [v for _, u, v, _ in items] + [0.3]) or 1.0
+    vmax = max([u for _, u, v, _ in items] + [v for _, u, v, _ in items] + [0.3]) or 1.0
     xs = lambda v: left + plot * max(0.0, min(1.0, v / vmax))  # noqa: E731
     H = top + rowh * len(items) + 44
     body = [_txt(24, 28, f"PTM-dependent change: unmodified -> modified {metric}", weight="700", size=14),
@@ -254,39 +288,52 @@ def fig_benchmark(cfg: dict) -> str | None:
     if not curves:
         return None
     metrics = sorted({r["metric"] for r in curves})
+    stages = sorted({r.get("stage", "") for r in curves}, key=lambda s: (s == "", s))
     cmap = {m: CAT[i % len(CAT)] for i, m in enumerate(metrics)}
-    pw, ph, gap, left, top = 230, 230, 70, 56, 70
-    legend_w = left + 170 * len(metrics)
-    W, H = max(left + pw * 2 + gap + 40, legend_w + 20), top + ph + 90
-    body = [_txt(24, 28, "Benchmark: how well each metric separates positives from decoys",
-                 weight="700", size=14)]
+    sm = {(r.get("stage", ""), r["metric"]): r for r in summary}
+    pw, ph, gap, left = 230, 210, 70, 56
+    block = ph + 118            # one stage block (title + panels + legend)
+    W = max(left + pw * 2 + gap + 40, left + 180 * len(metrics) + 20)
+    H = 56 + block * len(stages)
+    body = [_txt(24, 28, "Benchmark: how well each metric separates positives from decoys "
+                 "(per stage; curves must not be read across stages)", weight="700", size=13)]
 
-    def panel(x0, title, xlab, xk, yk):
-        b = [_txt(x0, top - 14, title, weight="600"),
+    def panel(x0, top, stage, title, xlab, xk, yk):
+        b = [_txt(x0, top - 12, title, weight="600", size=12),
              _rect(x0, top, pw, ph, "var(--surface-2)", rx=4),
              f'<line x1="{x0}" y1="{top}" x2="{x0}" y2="{top + ph}" stroke="var(--text-secondary)" stroke-width="1"/>',
              f'<line x1="{x0}" y1="{top + ph}" x2="{x0 + pw}" y2="{top + ph}" stroke="var(--text-secondary)" stroke-width="1"/>',
-             _txt(x0 + pw / 2, top + ph + 24, xlab, anchor="middle", size=10, fill="var(--text-secondary)")]
+             _txt(x0 + pw / 2, top + ph + 22, xlab, anchor="middle", size=10, fill="var(--text-secondary)")]
         if xk == "fpr":  # chance diagonal for ROC
             b.append(f'<line x1="{x0}" y1="{top + ph}" x2="{x0 + pw}" y2="{top}" '
                      f'stroke="var(--track)" stroke-width="1.5" stroke-dasharray="4 4"/>')
         for m in metrics:
-            pts = sorted(({"x": _f(r, xk), "y": _f(r, yk)} for r in curves if r["metric"] == m),
-                         key=lambda p: p["x"])
+            pts = sorted(({"x": _f(r, xk), "y": _f(r, yk)} for r in curves
+                          if r["metric"] == m and r.get("stage", "") == stage), key=lambda p: p["x"])
             if pts:
                 b.append(_curve(pts, x0, top, pw, ph, cmap[m], "x", "y"))
         return "".join(b)
 
-    body.append(panel(left, "ROC", "false-positive rate", "fpr", "recall"))
-    body.append(panel(left + pw + gap, "Precision-recall", "recall", "recall", "precision"))
-    # legend + AUROC readout
-    ly = top + ph + 46
-    auroc = {r["metric"]: r.get("auroc", "-") for r in summary}
-    for i, m in enumerate(metrics):
-        x = left + i * 170
-        body.append(_rect(x, ly - 9, 12, 12, cmap[m], rx=2))
-        body.append(_txt(x + 18, ly + 1, f"{m}  AUROC {auroc.get(m, '-')}", size=11))
-    return _svg(W, max(H, ly + 20), "".join(body), "Benchmark ROC / PR")
+    for si, stage in enumerate(stages):
+        top = 70 + block * si
+        reps = [sm.get((stage, m)) for m in metrics]
+        rep = next((r for r in reps if r), {})
+        usable = any((r or {}).get("usable") == "True" for r in reps)
+        note = (f"stage {stage}  -  {rep.get('n_positive', '?')} positive(s), "
+                f"{rep.get('n_decoy', '?')} decoy(s)")
+        if not usable:
+            note += "  -  not usable (too few positives; curves are illustrative only)"
+        body.append(_txt(24, top - 30, note, weight="600", size=12,
+                         fill="var(--text-primary)" if usable else "var(--text-secondary)"))
+        body.append(panel(left, top, stage, "ROC", "false-positive rate", "fpr", "recall"))
+        body.append(panel(left + pw + gap, top, stage, "Precision-recall", "recall", "recall", "precision"))
+        ly = top + ph + 48
+        for i, m in enumerate(metrics):
+            x = left + i * 180
+            auroc = (sm.get((stage, m)) or {}).get("auroc", "-")
+            body.append(_rect(x, ly - 9, 12, 12, cmap[m], rx=2))
+            body.append(_txt(x + 18, ly + 1, f"{m}  AUROC {auroc}", size=11))
+    return _svg(W, H, "".join(body), "Benchmark ROC / PR per stage")
 
 
 # ------------------------------------------------------- figure: contested sites
@@ -555,7 +602,7 @@ def _hit_rows(cfg: dict, ents: dict) -> list[dict]:
     rows = []
     for stage, metric in ((1, cfg["stage1"]["metric"]), (2, cfg["stage2"]["metric"])):
         for r in _read(run_dir(cfg, f"stage{stage}") / "scores.tsv"):
-            if stage == 2 and r.get("kind") != "tile":
+            if stage == 2 and r.get("kind") not in ("tile", "domain"):
                 continue
             if stage == 2:
                 lo, hi = int(r["tile_start"]), int(r["tile_end"])
