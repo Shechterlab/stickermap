@@ -13,8 +13,10 @@ from pathlib import Path
 from .common import Unit, job_name, parse_ranges, ranges_str, run_dir
 from .score import Prediction, passes
 
-SET_COLS = ["job", "units", "hub", "hub_unit", "partner_1", "partner_2", "expectation",
-            "interface_1", "interface_2"]
+SET_COLS = ["job", "units", "set_id", "hub_state", "hub", "hub_unit", "partner_1", "partner_2",
+            "expectation", "interface_1", "interface_2"]
+SITE_LADDER_COLS = ["entity", "site", "residues", "rank", "partner", "interface", "score",
+                    "occupancy_proxy"]
 
 
 def collect_interfaces(stage1: list[dict], stage2: list[dict], metric: str) -> list[dict]:
@@ -80,17 +82,36 @@ def valency_rows(sites: list[dict]) -> list[dict]:
             for r in rows.values()]
 
 
-def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
+def modifiable_hubs(stage2: list[dict]) -> set[tuple[str, int, int]]:
+    """(entity, start, end) of tiles that have a modified twin in stage 2, so a
+    set built on that hub tile can be re-scored in the modified state."""
+    out = set()
+    for r in stage2:
+        if r.get("state") == "mod" and r.get("kind") == "tile":
+            out.add((r["a"], int(r["tile_start"]), int(r["tile_end"])))
+    return out
+
+
+def _flip_state(unit_str: str, state: str) -> str:
+    u = Unit.parse(unit_str)
+    return str(Unit(u.entity, u.start, u.end, state, u.kind, u.copies))
+
+
+def build_sets(sites: list[dict], max_per_hub: int,
+               modifiable: set[tuple[str, int, int]] = frozenset()) -> tuple[list[dict], int]:
     """Three-unit jobs: one hub construct plus two partners.
 
     Only partner pairs that bind the *same* hub construct are testable here;
     pairs on different constructs of one protein are counted and left untested.
+    When the hub is a tile that carries a PTM (``modifiable``), the set is also
+    emitted with the hub in its modified state and the same ``set_id``, so stage
+    3 can ask whether the mark retunes the competition (PTM-switched valency).
     """
     by_entity: dict[str, list[tuple[str, dict]]] = {}
     for s in sites:
         for m in s["members"]:
             by_entity.setdefault(s["entity"], []).append((s["site"], m))
-    rows, untested, seen = {}, 0, set()
+    rows, untested, seen, n_set = {}, 0, set(), 0
     for hub, items in by_entity.items():
         candidates = []
         for (site1, m1), (site2, m2) in itertools.combinations(items, 2):
@@ -109,13 +130,71 @@ def build_sets(sites: list[dict], max_per_hub: int) -> tuple[list[dict], int]:
             if key in seen:
                 continue
             seen.add(key)
-            job = job_name(3, units)
-            rows[job] = {"job": job, "units": ";".join(map(str, units)), "hub": hub,
-                         "hub_unit": m1["unit"], "partner_1": m1["partner"],
-                         "partner_2": m2["partner"],
-                         "expectation": "compete" if same_site else "co-bind",
-                         "interface_1": m1["interface"], "interface_2": m2["interface"]}
+            sid = f"set{n_set}"
+            n_set += 1
+            expectation = "compete" if same_site else "co-bind"
+
+            def _row(hub_unit, state):
+                us = [Unit.parse(u) for u in (hub_unit, m1["partner"], m2["partner"])]
+                job = job_name(3, us)
+                return job, {"job": job, "units": ";".join(map(str, us)), "set_id": sid,
+                             "hub_state": state, "hub": hub, "hub_unit": hub_unit,
+                             "partner_1": m1["partner"], "partner_2": m2["partner"],
+                             "expectation": expectation, "interface_1": m1["interface"],
+                             "interface_2": m2["interface"]}
+
+            job, row = _row(m1["unit"], "unmod")
+            rows[job] = row
+            hu = Unit.parse(m1["unit"])
+            if hu.kind == "protein" and (hu.entity, hu.start, hu.end) in modifiable:
+                mjob, mrow = _row(_flip_state(m1["unit"], "mod"), "mod")
+                rows.setdefault(mjob, mrow)
     return list(rows.values()), untested
+
+
+def sets_ptm_delta(rows: list[dict], metric: str) -> list[dict]:
+    """For a set present in both hub states, the modified row gets the change in
+    each hub-partner score and whether the verdict switched."""
+    for r in rows:
+        r.setdefault("delta_hub_p1", "")
+        r.setdefault("delta_hub_p2", "")
+        r.setdefault("valency_switch", "")
+    by: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        by.setdefault(r.get("set_id", ""), {})[r.get("hub_state", "")] = r
+    for grp in by.values():
+        mo, un = grp.get("mod"), grp.get("unmod")
+        if not (mo and un):
+            continue
+        for sk, dk in ((f"{metric}_hub_p1", "delta_hub_p1"), (f"{metric}_hub_p2", "delta_hub_p2")):
+            try:
+                mo[dk] = round(float(mo[sk]) - float(un[sk]), 3)
+            except (KeyError, ValueError, TypeError):
+                pass
+        mo["valency_switch"] = str(mo.get("verdict") != un.get("verdict"))
+    return rows
+
+
+def ladder_rows(sites: list[dict]) -> list[dict]:
+    """Competition ladder: at each contested site, partners ranked by interface
+    score, with an occupancy proxy = score / the strongest competitor's score.
+    A confidence-based ordering, not a measured affinity."""
+    out = []
+    for s in sites:
+        best: dict[str, tuple[float, str]] = {}
+        for m in s["members"]:
+            p = Unit.parse(m["partner"]).entity
+            if m["score"] > best.get(p, (-1.0, ""))[0]:
+                best[p] = (m["score"], m["interface"])
+        if len(best) < 2:                       # a ladder needs competitors
+            continue
+        top = max(v[0] for v in best.values()) or 1.0
+        for rank, (p, (sc, itf)) in enumerate(sorted(best.items(), key=lambda kv: -kv[1][0]), 1):
+            out.append({"entity": s["entity"], "site": s["site"],
+                        "residues": ranges_str(s["residues"]), "rank": rank, "partner": p,
+                        "interface": itf, "score": round(sc, 3),
+                        "occupancy_proxy": round(sc / top, 3)})
+    return out
 
 
 def score_sets(cfg: dict, combos: list[dict],
@@ -146,4 +225,5 @@ def score_sets(cfg: dict, combos: list[dict],
                      "footprint_overlap": round(shared, 2), "verdict": verdict,
                      "agrees": str(verdict.split(" ")[0] ==
                                    {"compete": "exclusive", "co-bind": "co-bind"}[combo["expectation"]])})
+    sets_ptm_delta(rows, st["metric"])
     return rows, missing

@@ -289,6 +289,41 @@ def fig_benchmark(cfg: dict) -> str | None:
     return _svg(W, max(H, ly + 20), "".join(body), "Benchmark ROC / PR")
 
 
+# ------------------------------------------------------- figure: contested sites
+def fig_contested(cfg: dict) -> str | None:
+    """Competition ladder: at each contested site, partners ranked by interface
+    score (bar = occupancy proxy, the score over the strongest competitor's)."""
+    rows = _read(run_dir(cfg, "stage3") / "ladder.tsv")
+    if not rows:
+        return None
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["entity"], r["site"], r["residues"]), []).append(r)
+    left, W, barh, rowgap, grpgap = 230, 820, 16, 6, 18
+    plot = W - left - 150
+    body = [_txt(24, 28, "Contested sites: who competes where", weight="700", size=14),
+            _txt(24, 46, "each hub site with >1 partner; bar = occupancy proxy (interface score / "
+                 "the strongest competitor's). A confidence ordering, not an affinity.",
+                 fill="var(--text-secondary)")]
+    y = 74
+    for (entity, site, residues), parts in sorted(groups.items()):
+        parts.sort(key=lambda r: int(r["rank"]))
+        body.append(_txt(24, y + 10, f"{site}  ({residues})  ·  {len(parts)} partners",
+                         weight="600", size=12))
+        y += 20
+        for r in parts:
+            proxy = _f(r, "occupancy_proxy")
+            bw = plot * max(0.0, min(1.0, proxy))
+            body.append(_rect(left, y, bw, barh, _seq_color(proxy), rx=3,
+                              tip=f"{r['partner']} at {site}: score {r['score']}, proxy {proxy:.2f}"))
+            body.append(_txt(left - 10, y + barh - 3, r["partner"], anchor="end", size=10))
+            body.append(_txt(left + bw + 8, y + barh - 3, f"{r['score']}  ({proxy:.2f})", size=10,
+                             fill="var(--text-secondary)"))
+            y += barh + rowgap
+        y += grpgap
+    return _svg(W, y + 6, "".join(body), "Contested sites (competition ladder)")
+
+
 # ------------------------------------------------ residue-resolution (model files)
 def _unit_label(u: Unit) -> str:
     return f"{u.kind}:{u.entity}" if u.kind in ("rna", "dna") else f"{u.entity} {u.start}-{u.end}{'*' if u.state == 'mod' else ''}"
@@ -604,6 +639,10 @@ def build(cfg: dict, ents: dict, sticker_entity: str | None = None) -> dict:
             '<th data-k="hit">hit<span class="ar"></span></th>'
             '</tr></thead><tbody id="hitbody"></tbody></table></div></section>')
         cards.append(table)
+
+    add("contested", "Contested sites", "Hub sites bound by more than one partner, with the "
+        "partners ranked by interface score (occupancy proxy): valency beyond pairwise.",
+        fig_contested(cfg))
 
     for ent in subjects:
         svg = fig_sticker(cfg, ent, ents)

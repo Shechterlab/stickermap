@@ -451,6 +451,48 @@ def test_hypotheses_rows_are_testable_claims(tmp_path):
     assert rows[1]["direction"] == "weakens"
 
 
+def test_stage3_ptm_switched_valency_and_ladder():
+    """A modifiable hub tile yields a paired modified set (same set_id); the delta
+    pass fills the modified row; the ladder ranks competitors by occupancy proxy."""
+    from stickermap import sites
+    members = [
+        {"interface": "i_a", "unit": "H:1-40:unmod", "partner": "A:1-30:unmod",
+         "footprint": {5, 6}, "score": 0.8},
+        {"interface": "i_b", "unit": "H:1-40:unmod", "partner": "B:1-30:unmod",
+         "footprint": {5, 6}, "score": 0.4},
+    ]
+    found = [{"entity": "H", "site": "H.site1", "members": members, "residues": {5, 6}}]
+
+    rows, _ = sites.build_sets(found, 20, modifiable={("H", 1, 40)})
+    assert len(rows) == 2                                   # unmod set + its modified twin
+    assert {r["hub_state"] for r in rows} == {"unmod", "mod"}
+    assert len({r["set_id"] for r in rows}) == 1           # paired under one set_id
+    assert all(r["expectation"] == "compete" for r in rows)  # same site
+    mod = next(r for r in rows if r["hub_state"] == "mod")
+    assert "H:1-40:mod" in mod["units"]
+
+    # no modified twin when the hub tile is not modifiable
+    plain, _ = sites.build_sets(found, 20, modifiable=set())
+    assert len(plain) == 1 and plain[0]["hub_state"] == "unmod"
+
+    scored = [
+        {"set_id": "set0", "hub_state": "unmod", "ipsae_hub_p1": "0.2", "ipsae_hub_p2": "0.6",
+         "verdict": "co-bind"},
+        {"set_id": "set0", "hub_state": "mod", "ipsae_hub_p1": "0.5", "ipsae_hub_p2": "0.1",
+         "verdict": "exclusive (partner_1 retained)"},
+    ]
+    sites.sets_ptm_delta(scored, "ipsae")
+    m = scored[1]
+    assert m["delta_hub_p1"] == 0.3 and m["delta_hub_p2"] == -0.5
+    assert m["valency_switch"] == "True"                   # verdict changed with the mark
+    assert scored[0]["delta_hub_p1"] == ""                 # the unmod row carries no delta
+
+    ladder = sites.ladder_rows(found)
+    assert [r["partner"] for r in ladder] == ["A", "B"]    # ranked by score
+    assert [r["rank"] for r in ladder] == [1, 2]
+    assert ladder[0]["occupancy_proxy"] == 1.0 and ladder[1]["occupancy_proxy"] == 0.5
+
+
 def test_idr_edges_skip_nested_domains(tmp_path):
     from stickermap import entities
     cfg = {"entities": str(tmp_path / "e.json"), "workdir": str(tmp_path / "w"),

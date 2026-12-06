@@ -226,7 +226,8 @@ so supply those with `ptms`. `copies` builds a homo-oligomer.
 | `stage2/scores.tsv` | Per tile or domain job, plus `delta_mod` (modified minus unmodified score) |
 | `stage2/motifs.tsv` | Overlapping hit tiles merged into motif regions with footprints |
 | `stage3/sites.tsv`, `valency.tsv` | Binding sites per entity; number of sites and contested sites |
-| `stage3/scores.tsv` | Three-unit jobs: expectation (compete / co-bind) versus AF3 verdict |
+| `stage3/ladder.tsv` | Competition ladder: partners ranked per contested site with an occupancy proxy |
+| `stage3/scores.tsv` | Three-unit jobs: expectation (compete / co-bind) versus AF3 verdict, plus a modified-hub twin and its `delta_hub_*` / `valency_switch` when the hub tile carries a PTM |
 | `figures/report.html` | Interactive dashboard (below) plus every figure as a standalone `.svg` |
 | `hypotheses.tsv` | One row per PTM-dependent hit: the claim, assay, controls, and perturbation (below) |
 
@@ -430,9 +431,11 @@ no figure states more than its table. It holds: a **screen funnel** (jobs vs
 hits per stage); an **interaction map** (best stage-1 score per pair, a ring on
 hits, click a cell to jump to that protein's sticker map); a sortable,
 filterable **hit table** (filter by mark or partner, click a row to jump to the
-bait's sticker map); a **sticker map** per tiled protein (where each partner
-binds along the sequence, over domains, IDRs and PTM sites); a **PTM-dependent
-change** dumbbell (`delta_mod` per modified tile); and, when the top hit's AF3
+bait's sticker map); a **contested-sites** ladder (partners ranked per hub site
+by occupancy proxy — valency beyond pairwise); a **sticker map** per tiled
+protein (where each partner binds along the sequence, over domains, IDRs and PTM
+sites); a **PTM-dependent change** dumbbell (`delta_mod` per modified tile); and,
+when the top hit's AF3
 model files are on disk, a residue-level **PAE heatmap** and a **per-residue
 contact track** (the interface at residue resolution). Every figure is also
 written as a standalone `.svg`, and the colours are colour-blind-safe in light

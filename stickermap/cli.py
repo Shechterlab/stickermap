@@ -350,10 +350,15 @@ def cmd_sets(cfg, args):
               ["entity", "site", "residues", "n_interfaces", "partners", "modulators", "interfaces"])
     write_tsv(_stage_file(cfg, 3, "valency.tsv"), sites.valency_rows(found),
               ["entity", "n_sites", "n_partners", "contested_sites", "partners"])
-    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"])
+    ladder = sites.ladder_rows(found)
+    write_tsv(_stage_file(cfg, 3, "ladder.tsv"), ladder, sites.SITE_LADDER_COLS)
+    modifiable = sites.modifiable_hubs(s2)
+    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"], modifiable)
     write_tsv(_stage_file(cfg, 3, "combos.tsv"), rows, sites.SET_COLS)
-    print(f"stage 3: {len(interfaces)} interfaces, {len(found)} sites, {len(rows)} three-unit "
-          f"jobs ({untested} partner pairs on different constructs left untested)")
+    mod_sets = sum(r["hub_state"] == "mod" for r in rows)
+    print(f"stage 3: {len(interfaces)} interfaces, {len(found)} sites, {len(rows)} three-unit jobs "
+          f"({mod_sets} modified-hub, {untested} partner pairs on different constructs left "
+          f"untested); {len(ladder)} ladder rows")
 
 
 def cmd_assemble(cfg, args):
