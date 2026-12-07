@@ -71,6 +71,13 @@ def test_ipsae_matches_formula():
     d0 = 1.24 * 15 ** (1 / 3) - 1.8
     assert score.ipsae(pae, rows, cols, 10.0, False) == pytest.approx(1 / (1 + (4 / d0) ** 2))
     assert score.ipsae(np.full((60, 60), 20.0), rows, cols, 10.0, False) == 0.0
+    # few valid pairs: the count is floored at 26 (DunbrackLab/IPSAE calc_d0_array), so
+    # d0 = max(1.0, 1.24*(26-15)^(1/3)-1.8) = 1.0 for the protein floor
+    few = np.full((60, 60), 20.0)
+    few[np.ix_(rows, cols[:10])] = 4.0                 # 10 valid inter-chain pairs per row
+    assert score.calc_d0(np.array([10]), False)[0] == pytest.approx(1.0)
+    assert score.ipsae(few, rows, cols, 10.0, False) == pytest.approx(1 / (1 + (4 / 1.0) ** 2))
+    assert score.calc_d0(np.array([10]), True)[0] == pytest.approx(2.0)   # nucleic floor
 
 
 def test_sites_cluster_overlapping_footprints():
@@ -451,9 +458,63 @@ def test_hypotheses_rows_are_testable_claims(tmp_path):
     assert rows[1]["direction"] == "weakens"
 
 
+def test_iso_delta_is_token_matched_and_headlines_hypotheses(tmp_path):
+    """delta_iso = metric(SDMA/2MR tile) - metric(ADMA/DA2 tile) is computed for the
+    matched isomeric twins of one molecule, and becomes the token-matched headline
+    hypothesis (emitted once per pair), ahead of the token-confounded delta_mod."""
+    from stickermap import score, hypotheses
+    from stickermap.common import write_tsv
+    ents = {
+        "P":      {"kind": "protein", "uniprot": "P1", "ptms": [{"pos": 10, "ccd": "2MR"}]},   # SDMA
+        "P_adma": {"kind": "protein", "uniprot": "P1", "ptms": [{"pos": 10, "ccd": "DA2"}]},   # ADMA twin
+        "R":      {"kind": "protein", "uniprot": "R1", "ptms": [{"pos": 10, "ccd": "MLZ"}]},   # no iso twin
+    }
+    # add_iso_delta pairs P (2MR) with P_adma (DA2) on the same molecule/window/partner
+    live = [
+        {"job": "s2_pm", "units": "P:1-40:mod;Q:1-40:unmod", "a": "P", "b": "Q", "kind": "tile",
+         "tile_start": "1", "tile_end": "40", "state": "mod", "ipsae": "0.70"},
+        {"job": "s2_am", "units": "P_adma:1-40:mod;Q:1-40:unmod", "a": "P_adma", "b": "Q", "kind": "tile",
+         "tile_start": "1", "tile_end": "40", "state": "mod", "ipsae": "0.40"},
+    ]
+    score.add_iso_delta(live, "ipsae", ents)
+    assert {r["job"]: r["delta_iso"] for r in live} == {"s2_pm": 0.3, "s2_am": 0.3}  # 0.70-0.40
+
+    work = tmp_path / "w"
+    (work / "stage2").mkdir(parents=True)
+    write_tsv(work / "stage2" / "scores.tsv", [
+        {"a": "P", "b": "Q", "region": "1-40", "kind": "tile", "tile_start": "1", "tile_end": "40",
+         "state": "mod", "ipsae": "0.70", "hit": "True", "delta_mod": "0.200", "delta_iso": "0.300",
+         "job": "s2_pm", "parent_job": ""},
+        {"a": "P_adma", "b": "Q", "region": "1-40", "kind": "tile", "tile_start": "1", "tile_end": "40",
+         "state": "mod", "ipsae": "0.40", "hit": "True", "delta_mod": "0.100", "delta_iso": "0.300",
+         "job": "s2_am", "parent_job": ""},
+        {"a": "R", "b": "Q", "region": "1-40", "kind": "tile", "tile_start": "1", "tile_end": "40",
+         "state": "unmod", "ipsae": "0.55", "hit": "True", "delta_mod": "", "delta_iso": "",
+         "job": "s2_ru", "parent_job": ""},
+        {"a": "R", "b": "Q", "region": "1-40", "kind": "tile", "tile_start": "1", "tile_end": "40",
+         "state": "mod", "ipsae": "0.40", "hit": "False", "delta_mod": "-0.150", "delta_iso": "",
+         "job": "s2_rm", "parent_job": "s2_ru"},
+    ], ["a", "b", "region", "kind", "tile_start", "tile_end", "state", "ipsae", "hit",
+        "delta_mod", "delta_iso", "job", "parent_job"])
+    cfg = {"workdir": str(work), "af3": {"model": "af3"},
+           "stage2": {"metric": "ipsae", "threshold": 0.3}}
+    rows = hypotheses.build(cfg, ents)
+
+    iso = [r for r in rows if r["comparison"] == "SDMA vs ADMA"]
+    assert len(iso) == 1                                       # one per pair, not per isomer row
+    assert iso[0]["entity"] == "P" and iso[0]["token_matched"] == "True"
+    assert iso[0]["delta"] == "+0.300" and iso[0]["direction"] == "strengthens"
+    assert rows[0] is iso[0]                                   # token-matched sorts first
+    # P_adma emits no row of its own; R (no isomeric twin) falls back to delta_mod
+    assert not any(r["entity"] == "P_adma" for r in rows)
+    rmod = [r for r in rows if r["entity"] == "R"]
+    assert len(rmod) == 1 and rmod[0]["token_matched"] == "False"
+    assert "token-confounded" in rmod[0]["claim"]
+
+
 def test_stage3_ptm_switched_valency_and_ladder():
     """A modifiable hub tile yields a paired modified set (same set_id); the delta
-    pass fills the modified row; the ladder ranks competitors by occupancy proxy."""
+    pass fills the modified row; the ladder ranks competitors by interface confidence."""
     from stickermap import sites
     members = [
         {"interface": "i_a", "unit": "H:1-40:unmod", "partner": "A:1-30:unmod",
@@ -488,9 +549,14 @@ def test_stage3_ptm_switched_valency_and_ladder():
     assert scored[0]["delta_hub_p1"] == ""                 # the unmod row carries no delta
 
     ladder = sites.ladder_rows(found)
-    assert [r["partner"] for r in ladder] == ["A", "B"]    # ranked by score
+    assert [r["partner"] for r in ladder] == ["A", "B"]    # ranked by score (higher first)
     assert [r["rank"] for r in ladder] == [1, 2]
-    assert ladder[0]["occupancy_proxy"] == 1.0 and ladder[1]["occupancy_proxy"] == 0.5
+    assert ladder[0]["rel_confidence"] == 1.0 and ladder[1]["rel_confidence"] == 0.5
+
+    # pae_min (lower is better): the lowest score is the strongest competitor, rank 1
+    low = sites.ladder_rows(found, better_low=True)
+    assert [r["partner"] for r in low] == ["B", "A"]       # 0.4 beats 0.8 when lower is better
+    assert low[0]["rel_confidence"] == 1.0 and low[1]["rel_confidence"] == 0.5  # 0.4/0.8
 
 
 def test_twin_collapse_by_molecular_identity():

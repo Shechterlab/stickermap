@@ -190,8 +190,7 @@ def fig_sticker(cfg: dict, entity: str, ents: dict) -> str | None:
     xs = lambda p: left + plot * (p - 1) / max(1, L - 1)  # residue -> x  # noqa: E731
     H = top + lane * len(order) + 70
     vmax = max((_f(r, metric) for rs in lanes.values() for r in rs), default=0.0) or 1.0
-    body = [_txt(left, 28, f"{entity}: where each partner binds along the sequence",
-                 weight="700", size=14),
+    body = [_txt(left, 28, f"{entity}: binding sites", weight="700", size=14),
             _txt(left, 46, f"tile colour = {metric} (darker = stronger); outline = hit (>= {thr:g}); "
                  "pins = PTM sites. 0-score (no interface) tiles omitted.",
                  fill="var(--text-secondary)")]
@@ -231,11 +230,46 @@ def fig_sticker(cfg: dict, entity: str, ents: dict) -> str | None:
 
 
 # ------------------------------------------------------------- figure: PTM switch
+def _dumbbell(items, metric, title, subtitle, reflab, testlab, svg_title, better_low):
+    """A dumbbell per row: ref score (hollow) -> test score (filled); the gap is
+    the delta. ``items`` are (label, ref, test, delta) and share one axis."""
+    if not items:
+        return None
+    items.sort(key=lambda t: t[3])
+    left, top, rowh, W = 300, 92, 26, 720
+    plot = W - left - 70
+    vmax = max([u for _, u, v, _ in items] + [v for _, u, v, _ in items] + [0.3]) or 1.0
+    xs = lambda v: left + plot * max(0.0, min(1.0, v / vmax))  # noqa: E731
+    H = top + rowh * len(items) + 44
+    body = [_txt(24, 28, title, weight="700", size=14),
+            _txt(24, 46, subtitle, fill="var(--text-secondary)"),
+            _rect(left, top - 14, plot, 1, "var(--track)", rx=0)]
+    for p in (0.0, 0.5, 1.0):  # axis ticks in metric units
+        body.append(_txt(xs(vmax * p), top - 18, f"{vmax * p:.2f}", anchor="middle", size=9,
+                         fill="var(--text-secondary)"))
+    # a higher score is a stronger interface unless the metric is better-when-low
+    for i, (label, u, v, d) in enumerate(items):
+        y = top + rowh * i + rowh * 0.5
+        stronger = (d < 0) if better_low else (d > 0)
+        col = DIV_GAIN if (d and stronger) else (DIV_LOSS if d else "var(--text-secondary)")
+        body.append(_txt(left - 12, y + 4, label, anchor="end", size=10))
+        body.append(f'<line x1="{xs(u):.1f}" y1="{y:.1f}" x2="{xs(v):.1f}" y2="{y:.1f}" '
+                    f'stroke="{col}" stroke-width="2"/>')
+        body.append(f'<circle cx="{xs(u):.1f}" cy="{y:.1f}" r="5" fill="var(--surface-1)" '
+                    f'stroke="var(--text-secondary)" stroke-width="2"><title>{reflab} {metric} {u:.3f}</title></circle>')
+        body.append(f'<circle cx="{xs(v):.1f}" cy="{y:.1f}" r="5" fill="{col}">'
+                    f'<title>{testlab} {metric} {v:.3f} (delta {d:+.3f})</title></circle>')
+        body.append(_txt(xs(max(u, v)) + 10, y + 4, f"{d:+.3f}", size=10, fill="var(--text-secondary)"))
+    return _svg(W, H, "".join(body), svg_title)
+
+
 def fig_switch(cfg: dict, ents: dict) -> str | None:
     """A dumbbell per modified tile: unmodified score (hollow) -> modified score
-    (filled), the gap is delta_mod. Reads correctly even when the two coincide."""
+    (filled), the gap is delta_mod. Token-confounded (the modified residue adds
+    tokens), so this is a weaker readout than the isomeric dumbbell."""
     rows = _read(run_dir(cfg, "stage2") / "scores.tsv")
     metric = cfg["stage2"]["metric"]
+    better_low = metric == "pae_min"
     by = {(r["a"], r["tile_start"], r["tile_end"], r["b"], r.get("state")): r for r in rows}
     items = []
     for r in rows:
@@ -246,34 +280,39 @@ def fig_switch(cfg: dict, ents: dict) -> str | None:
             continue
         items.append((f'{r["a"]} {r["tile_start"]}-{r["tile_end"]} x {r["b"]}',
                       _f(twin, metric), _f(r, metric), _f(r, "delta_mod")))
-    if not items:
-        return None
-    items.sort(key=lambda t: t[3])
-    left, top, rowh, W = 300, 92, 26, 720
-    plot = W - left - 70
-    vmax = max([u for _, u, v, _ in items] + [v for _, u, v, _ in items] + [0.3]) or 1.0
-    xs = lambda v: left + plot * max(0.0, min(1.0, v / vmax))  # noqa: E731
-    H = top + rowh * len(items) + 44
-    body = [_txt(24, 28, f"PTM-dependent change: unmodified -> modified {metric}", weight="700", size=14),
-            _txt(24, 46, "hollow = unmodified, filled = modified; gap = delta_mod "
-                 "(red strengthens, blue weakens). Each is a hypothesis to test.",
-                 fill="var(--text-secondary)"),
-            _rect(left, top - 14, plot, 1, "var(--track)", rx=0)]
-    for p in (0.0, 0.5, 1.0):  # axis ticks in metric units
-        body.append(_txt(xs(vmax * p), top - 18, f"{vmax * p:.2f}", anchor="middle", size=9,
-                         fill="var(--text-secondary)"))
-    for i, (label, u, v, d) in enumerate(items):
-        y = top + rowh * i + rowh * 0.5
-        col = DIV_GAIN if d > 0 else (DIV_LOSS if d < 0 else "var(--text-secondary)")
-        body.append(_txt(left - 12, y + 4, label, anchor="end", size=10))
-        body.append(f'<line x1="{xs(u):.1f}" y1="{y:.1f}" x2="{xs(v):.1f}" y2="{y:.1f}" '
-                    f'stroke="{col}" stroke-width="2"/>')
-        body.append(f'<circle cx="{xs(u):.1f}" cy="{y:.1f}" r="5" fill="var(--surface-1)" '
-                    f'stroke="var(--text-secondary)" stroke-width="2"><title>unmodified {metric} {u:.3f}</title></circle>')
-        body.append(f'<circle cx="{xs(v):.1f}" cy="{y:.1f}" r="5" fill="{col}">'
-                    f'<title>modified {metric} {v:.3f} (delta_mod {d:+.3f})</title></circle>')
-        body.append(_txt(xs(max(u, v)) + 10, y + 4, f"{d:+.3f}", size=10, fill="var(--text-secondary)"))
-    return _svg(W, H, "".join(body), "PTM-dependent change (dumbbell)")
+    return _dumbbell(
+        items, metric, f"Modified vs unmodified: {metric} (token-confounded)",
+        "hollow = unmodified, filled = modified; gap = delta_mod. The modified residue "
+        "adds atoms (tokens), which shifts the score on its own -- read the isomeric "
+        "dumbbell for the clean comparison. Each is a hypothesis to test.",
+        "unmodified", "modified", "Modified vs unmodified (dumbbell)", better_low)
+
+
+def fig_iso(cfg: dict, ents: dict) -> str | None:
+    """A dumbbell per tile that has both isomeric twins: ADMA score (hollow) ->
+    SDMA score (filled), the gap is delta_iso. Same residue and token count in both,
+    so the change is the methyl geometry -- the token-matched PTM readout."""
+    rows = _read(run_dir(cfg, "stage2") / "scores.tsv")
+    metric = cfg["stage2"]["metric"]
+    better_low = metric == "pae_min"
+    items = []
+    for r in rows:
+        d = r.get("delta_iso") or ""
+        if r.get("state") != "mod" or d in ("", None):
+            continue
+        ent = ents.get(r["a"], {})
+        lo, hi = int(r["tile_start"]), int(r["tile_end"])
+        if not any(lo <= s["pos"] <= hi and s["ccd"] == "2MR" for s in ent.get("ptms", [])):
+            continue  # emit once per pair, from the symmetric (SDMA) row
+        test = _f(r, metric)                 # SDMA
+        dv = float(d)
+        items.append((f'{r["a"]} {lo}-{hi} x {r["b"]}', round(test - dv, 3), test, dv))
+    return _dumbbell(
+        items, metric, f"Symmetric vs asymmetric dimethylarginine: {metric} (token-matched)",
+        "hollow = ADMA (asymmetric, type-I PRMT), filled = SDMA (symmetric, PRMT5); "
+        "gap = delta_iso. Same residue and token count, so the gap is the methyl "
+        "geometry, not a token artefact. Each is a hypothesis to test.",
+        "ADMA", "SDMA", "Isomeric dimethylarginine (dumbbell)", better_low)
 
 
 # ------------------------------------------------------------ figure: benchmark
@@ -339,7 +378,7 @@ def fig_benchmark(cfg: dict) -> str | None:
 # ------------------------------------------------------- figure: contested sites
 def fig_contested(cfg: dict) -> str | None:
     """Competition ladder: at each contested site, partners ranked by interface
-    score (bar = occupancy proxy, the score over the strongest competitor's)."""
+    confidence (bar = relative confidence, score over the strongest competitor's)."""
     rows = _read(run_dir(cfg, "stage3") / "ladder.tsv")
     if not rows:
         return None
@@ -348,23 +387,28 @@ def fig_contested(cfg: dict) -> str | None:
         groups.setdefault((r["entity"], r["site"], r["residues"]), []).append(r)
     left, W, barh, rowgap, grpgap = 230, 820, 16, 6, 18
     plot = W - left - 150
-    body = [_txt(24, 28, "Contested sites: who competes where", weight="700", size=14),
-            _txt(24, 46, "each hub site with >1 partner; bar = occupancy proxy (interface score / "
-                 "the strongest competitor's). A confidence ordering, not an affinity.",
+    body = [_txt(24, 28, "Contested sites", weight="700", size=14),
+            _txt(24, 46, "each hub site with >1 partner; bar = relative interface confidence "
+                 "(this partner's score / the strongest competitor's). A confidence ordering, "
+                 "not occupancy or affinity.",
                  fill="var(--text-secondary)")]
     y = 74
     for (entity, site, residues), parts in sorted(groups.items()):
         parts.sort(key=lambda r: int(r["rank"]))
-        body.append(_txt(24, y + 10, f"{site}  ({residues})  ·  {len(parts)} partners",
-                         weight="600", size=12))
+        mixed = len({r.get("basis", "") for r in parts}) > 1
+        head = f"{site}  ({residues})  ·  {len(parts)} partners"
+        if mixed:  # full-length and tile confidences are not directly comparable
+            head += "  ·  mixed basis (not directly comparable)"
+        body.append(_txt(24, y + 10, head, weight="600", size=12))
         y += 20
         for r in parts:
-            proxy = _f(r, "occupancy_proxy")
+            proxy = _f(r, "rel_confidence")
             bw = plot * max(0.0, min(1.0, proxy))
+            tag = f" [{r['basis']}]" if r.get("basis") else ""
             body.append(_rect(left, y, bw, barh, _seq_color(proxy), rx=3,
-                              tip=f"{r['partner']} at {site}: score {r['score']}, proxy {proxy:.2f}"))
+                              tip=f"{r['partner']} at {site}: score {r['score']} ({r.get('basis','')}), rel {proxy:.2f}"))
             body.append(_txt(left - 10, y + barh - 3, r["partner"], anchor="end", size=10))
-            body.append(_txt(left + bw + 8, y + barh - 3, f"{r['score']}  ({proxy:.2f})", size=10,
+            body.append(_txt(left + bw + 8, y + barh - 3, f"{r['score']}  ({proxy:.2f}){tag}", size=10,
                              fill="var(--text-secondary)"))
             y += barh + rowgap
         y += grpgap
@@ -616,7 +660,8 @@ def _hit_rows(cfg: dict, ents: dict) -> list[dict]:
             rows.append({
                 "stage": stage, "bait": r["a"], "partner": r["b"], "region": region,
                 "state": r.get("state", ""), "mark": "/".join(marks),
-                "metric": metric, "score": r.get(metric, ""), "delta": r.get("delta_mod", ""),
+                "metric": metric, "score": r.get(metric, ""),
+                "delta": r.get("delta_iso") or r.get("delta_mod", ""),
                 "tokens": r.get("tokens", ""), "hit": r.get("hit") == "True",
             })
     return rows
@@ -682,23 +727,27 @@ def build(cfg: dict, ents: dict, sticker_entity: str | None = None) -> dict:
             '<th data-k="state">state<span class="ar"></span></th>'
             '<th data-k="mark">mark<span class="ar"></span></th>'
             '<th data-k="score">score<span class="ar">&#9660;</span></th>'
-            '<th data-k="delta">&#916;mod<span class="ar"></span></th>'
+            '<th data-k="delta" title="delta_iso (SDMA-ADMA, token-matched) if present, else delta_mod">&#916;<span class="ar"></span></th>'
             '<th data-k="hit">hit<span class="ar"></span></th>'
             '</tr></thead><tbody id="hitbody"></tbody></table></div></section>')
         cards.append(table)
 
     add("contested", "Contested sites", "Hub sites bound by more than one partner, with the "
-        "partners ranked by interface score (occupancy proxy): valency beyond pairwise.",
+        "partners ranked by relative interface confidence: valency beyond pairwise.",
         fig_contested(cfg))
 
     for ent in subjects:
         svg = fig_sticker(cfg, ent, ents)
         add(f"sticker_{ent}", f"Sticker map ({ent})",
-            "Where along the sequence each partner's interface falls, over domains, IDRs and PTM "
-            "sites.", svg, anchor=f"sticker-{ent}")
+            "Binding sites along the sequence: each partner's interface over domains, IDRs and "
+            "PTM sites.", svg, anchor=f"sticker-{ent}")
 
-    add("ptm_switch", "PTM-dependent change", "delta_mod per modified tile: the PTM-dependent "
-        "hypotheses, each needing a wet-lab test.", fig_switch(cfg, ents))
+    add("ptm_iso", "PTM-dependent change (isomeric)", "delta_iso per tile: SDMA vs ADMA on the "
+        "same residue (token-matched), the clean PTM readout. Each is a hypothesis to test.",
+        fig_iso(cfg, ents))
+    add("ptm_switch", "PTM-dependent change (mod vs unmod)", "delta_mod per modified tile: "
+        "token-confounded, so weaker than the isomeric comparison. Each needs a wet-lab test.",
+        fig_switch(cfg, ents))
     add("pae", "Residue-level PAE", "Token x token predicted aligned error for the top hit, read "
         "from the AF3 model files. A dark off-diagonal block is the interface.", pae_svg)
     add("contacts", "Per-residue contacts", "Each residue's strongest contact to the partner chain "

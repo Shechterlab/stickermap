@@ -351,10 +351,12 @@ def cmd_sets(cfg, args):
     identity = sites.molecular_identity(ents)   # collapse PTM-state / control twins of one molecule
     write_tsv(_stage_file(cfg, 3, "valency.tsv"), sites.valency_rows(found, identity),
               ["entity", "n_sites", "n_partners", "contested_sites", "partners"])
-    ladder = sites.ladder_rows(found, identity)
+    better_low = cfg["stage3"]["metric"] == "pae_min"
+    ladder = sites.ladder_rows(found, identity, better_low)
     write_tsv(_stage_file(cfg, 3, "ladder.tsv"), ladder, sites.SITE_LADDER_COLS)
     modifiable = sites.modifiable_hubs(s2)
-    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"], modifiable, identity)
+    rows, untested = sites.build_sets(found, cfg["stage3"]["max_sets_per_hub"], modifiable,
+                                      identity, better_low)
     write_tsv(_stage_file(cfg, 3, "combos.tsv"), rows, sites.SET_COLS)
     mod_sets = sum(r["hub_state"] == "mod" for r in rows)
     print(f"stage 3: {len(interfaces)} interfaces, {len(found)} sites, {len(rows)} three-unit jobs "
@@ -475,8 +477,8 @@ def cmd_hypotheses(cfg, args):
     rows = hypotheses.build(cfg, entities.load(cfg))
     out = Path(cfg["workdir"]) / "hypotheses.tsv"
     write_tsv(out, rows, hypotheses.HYP_COLS)
-    strong = sum(abs(float(r["delta_mod"])) > 0 for r in rows)
-    print(f"Wrote {len(rows)} PTM-dependent hypotheses ({strong} with a non-zero change) to {out}.")
+    matched = sum(r["token_matched"] == "True" for r in rows)
+    print(f"Wrote {len(rows)} PTM-dependent hypotheses ({matched} token-matched SDMA/ADMA) to {out}.")
 
 
 def cmd_score(cfg, args):
@@ -496,7 +498,8 @@ def cmd_score(cfg, args):
     cols += score.MOD_COLS
     if stage == 2:
         score.add_ptm_delta(out, metric)
-        cols.append("delta_mod")
+        score.add_iso_delta(out, metric, ents)
+        cols += ["delta_mod", "delta_iso"]
         motifs = score.call_motifs(out, metric)
         for m in motifs:
             near = sitecontext.sites_near(ents.get(m["protein"], {}),

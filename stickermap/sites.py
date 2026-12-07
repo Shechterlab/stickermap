@@ -7,25 +7,11 @@ together. Three-unit jobs then test those predictions.
 """
 from __future__ import annotations
 
-import hashlib
 import itertools
 from pathlib import Path
 
-from .common import Unit, job_name, parse_ranges, ranges_str, run_dir
+from .common import Unit, job_name, molecular_identity, parse_ranges, ranges_str, run_dir
 from .score import Prediction, passes
-
-
-def molecular_identity(entities: dict | None) -> dict[str, str]:
-    """entity name -> a key that is the same molecule in any modification or
-    control state: its base UniProt accession, else its sequence, else its name.
-    Used to stop a protein's PTM-state / isomeric-control twins (same UniProt,
-    same sequence, e.g. SNRPD3 and SNRPD3_ADMA) counting as separate partners."""
-    out: dict[str, str] = {}
-    for name, e in (entities or {}).items():
-        acc = (e.get("uniprot") or "").split("-")[0].upper()
-        seq = e.get("sequence") or ""
-        out[name] = acc or (f"seq:{hashlib.sha1(seq.encode()).hexdigest()[:12]}" if seq else name)
-    return out
 
 
 def _rep_names(identity: dict[str, str]) -> dict[str, str]:
@@ -39,8 +25,8 @@ def _rep_names(identity: dict[str, str]) -> dict[str, str]:
 
 SET_COLS = ["job", "units", "set_id", "hub_state", "hub", "hub_unit", "partner_1", "partner_2",
             "expectation", "interface_1", "interface_2"]
-SITE_LADDER_COLS = ["entity", "site", "residues", "rank", "partner", "interface", "score",
-                    "occupancy_proxy"]
+SITE_LADDER_COLS = ["entity", "site", "residues", "rank", "partner", "basis", "interface",
+                    "score", "rel_confidence"]
 
 
 def collect_interfaces(stage1: list[dict], stage2: list[dict], metric: str) -> list[dict]:
@@ -69,7 +55,7 @@ def build_sites(interfaces: list[dict], overlap: float) -> list[dict]:
             if footprint:
                 per_entity.setdefault(Unit.parse(unit).entity, []).append(
                     {"interface": itf["id"], "unit": unit, "partner": partner,
-                     "footprint": footprint, "score": itf["score"]})
+                     "footprint": footprint, "score": itf["score"], "source": itf["source"]})
     sites = []
     for entity, items in per_entity.items():
         clusters: list[list[dict]] = []
@@ -131,7 +117,8 @@ def _flip_state(unit_str: str, state: str) -> str:
 
 def build_sets(sites: list[dict], max_per_hub: int,
                modifiable: set[tuple[str, int, int]] = frozenset(),
-               identity: dict[str, str] | None = None) -> tuple[list[dict], int]:
+               identity: dict[str, str] | None = None,
+               better_low: bool = False) -> tuple[list[dict], int]:
     """Three-unit jobs: one hub construct plus two partners.
 
     Only partner pairs that bind the *same* hub construct are testable here;
@@ -166,7 +153,8 @@ def build_sets(sites: list[dict], max_per_hub: int,
                 untested += 1
                 continue
             candidates.append((m1["score"] * m2["score"], site1 == site2, m1, m2))
-        candidates.sort(key=lambda c: -c[0])
+        # most promising complexes first; direction-aware (for pae_min, lower is better)
+        candidates.sort(key=lambda c: c[0] if better_low else -c[0])
         for _, same_site, m1, m2 in candidates[:max_per_hub]:
             units = [Unit.parse(u) for u in (m1["unit"], m1["partner"], m2["partner"])]
             key = tuple(sorted(str(u) for u in units))   # one complex, regardless of which unit is "hub"
@@ -196,6 +184,19 @@ def build_sets(sites: list[dict], max_per_hub: int,
     return list(rows.values()), untested
 
 
+def _valency_class(verdict: str) -> str:
+    """The binding topology a verdict describes, ignoring wording: both partners
+    bound, only one (and which), or neither. Used so a valency switch reflects a real
+    change, not a cosmetic relabel (co-bind vs both-bound-overlapping)."""
+    if verdict.startswith(("co-bind", "both-bound")):
+        return "both"
+    if "partner_1" in verdict:
+        return "only-p1"
+    if "partner_2" in verdict:
+        return "only-p2"
+    return "none"                                   # "both lost" / unscored
+
+
 def sets_ptm_delta(rows: list[dict], metric: str) -> list[dict]:
     """For a set present in both hub states, the modified row gets the change in
     each hub-partner score and whether the verdict switched."""
@@ -215,37 +216,52 @@ def sets_ptm_delta(rows: list[dict], metric: str) -> list[dict]:
                 mo[dk] = round(float(mo[sk]) - float(un[sk]), 3)
             except (KeyError, ValueError, TypeError):
                 pass
-        mo["valency_switch"] = str(mo.get("verdict") != un.get("verdict"))
+        # a real valency switch is a change in binding topology, not verdict wording:
+        # co-bind and both-bound-overlapping are both "both bound"; a state with no
+        # interface ("both lost") cannot switch valency, so that is NA
+        a, b = _valency_class(un.get("verdict", "")), _valency_class(mo.get("verdict", ""))
+        mo["valency_switch"] = "NA" if "none" in (a, b) else str(a != b)
     return rows
 
 
-def ladder_rows(sites: list[dict], identity: dict[str, str] | None = None) -> list[dict]:
+def ladder_rows(sites: list[dict], identity: dict[str, str] | None = None,
+                better_low: bool = False) -> list[dict]:
     """Competition ladder: at each contested site, the competing molecules ranked
-    by interface-confidence score, with a proxy = score / the strongest's score.
-    A confidence ordering, not a measured affinity or occupancy. PTM-state/control
-    twins of one molecule are collapsed (best score kept), and a molecule is never
-    listed as a competitor against its own site."""
+    by interface confidence, with rel_confidence = score vs the strongest competitor's
+    (best = 1.0). A confidence ordering, not a measured affinity or occupancy.
+    ``better_low`` flips the direction for metrics where lower is stronger (pae_min):
+    the best competitor is the lowest score, not the highest. PTM-state/control twins
+    of one molecule are collapsed (best score kept), and a molecule is never listed as
+    a competitor against its own site."""
     identity = identity or {}
     rep = _rep_names(identity)
+    basis = {"s1": "full-length", "s2": "tile"}
+    stronger = (lambda a, b: a < b) if better_low else (lambda a, b: a > b)
     out = []
     for s in sites:
         bait = identity.get(s["entity"], s["entity"])
-        best: dict[str, tuple[float, str, str]] = {}
+        best: dict[str, tuple[float, str, str, str]] = {}
         for m in s["members"]:
             ent = Unit.parse(m["partner"]).entity
             k = identity.get(ent, ent)
             if k == bait:                       # a molecule's own twin is not a competitor
                 continue
-            if m["score"] > best.get(k, (-1.0, "", ""))[0]:
-                best[k] = (m["score"], m["interface"], rep.get(k, ent))
+            if k not in best or stronger(m["score"], best[k][0]):
+                best[k] = (m["score"], m["interface"], rep.get(k, ent), m.get("source", ""))
         if len(best) < 2:                       # a ladder needs competitors
             continue
-        top = max(v[0] for v in best.values()) or 1.0
-        for rank, (k, (sc, itf, label)) in enumerate(sorted(best.items(), key=lambda kv: -kv[1][0]), 1):
+        scores = [v[0] for v in best.values()]
+        top = (min(scores) if better_low else max(scores)) or 1.0
+        ranked = sorted(best.items(), key=lambda kv: kv[1][0], reverse=not better_low)
+        for rank, (k, (sc, itf, label, src)) in enumerate(ranked, 1):
+            # best = 1.0; weaker competitors < 1.0 in both directions. rel_confidence
+            # compares interface scores directly, so it is only clean within one basis
+            # (full-length vs tile differ in token count) -- basis makes that visible.
+            rel = (top / sc) if better_low else (sc / top)
             out.append({"entity": s["entity"], "site": s["site"],
                         "residues": ranges_str(s["residues"]), "rank": rank, "partner": label,
-                        "interface": itf, "score": round(sc, 3),
-                        "occupancy_proxy": round(sc / top, 3)})
+                        "basis": basis.get(src, src), "interface": itf, "score": round(sc, 3),
+                        "rel_confidence": round(rel, 3)})
     return out
 
 
@@ -272,10 +288,15 @@ def score_sets(cfg: dict, combos: list[dict],
         else:
             verdict = "both lost"
         m = st["metric"]
+        # "both lost" means no interface formed in either pair: it is no evidence for
+        # or against the geometric expectation, so it is NA, not a disagreement
+        if verdict == "both lost":
+            agrees = "NA"
+        else:
+            agrees = str(verdict.split(" ")[0] ==
+                         {"compete": "exclusive", "co-bind": "co-bind"}[combo["expectation"]])
         rows.append({**combo, f"{m}_hub_p1": p1[m], f"{m}_hub_p2": p2[m], f"{m}_p1_p2": p12[m],
                      "hub_footprint_p1": ranges_str(f1), "hub_footprint_p2": ranges_str(f2),
-                     "footprint_overlap": round(shared, 2), "verdict": verdict,
-                     "agrees": str(verdict.split(" ")[0] ==
-                                   {"compete": "exclusive", "co-bind": "co-bind"}[combo["expectation"]])})
+                     "footprint_overlap": round(shared, 2), "verdict": verdict, "agrees": agrees})
     sets_ptm_delta(rows, st["metric"])
     return rows, missing

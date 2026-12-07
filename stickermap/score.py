@@ -7,8 +7,9 @@ Metrics per unit pair (X, Y):
            depend on token count, unlike ipTM (AF3 clamps pTM below 0.05 for
            chains under 20 tokens, and a modified residue is one token per atom)
   ipsae    ipSAE (d0res variant, Dunbrack 2025) re-implemented at token level
-           from the PAE matrix; max over both directions. Cross-check against
-           the DunbrackLab/IPSAE script before publishing numbers.
+           from the PAE matrix; max over both directions. Constants and formula
+           verified against DunbrackLab/IPSAE ipsae.py v4 (calc_d0_array, ptm_func,
+           strict PAE cutoff, per-residue mean then max, asymmetric max).
 Footprints are residues whose contact probability to the partner is at least
 score.contact_prob, reported in parent-sequence numbering.
 """
@@ -20,7 +21,8 @@ from pathlib import Path
 import numpy as np
 
 from .assemble import chain_ids
-from .common import NA_KINDS, Unit, parse_ranges, ranges_str, read_json, run_dir
+from .common import (NA_KINDS, Unit, molecular_identity, parse_ranges, ranges_str,
+                     read_json, run_dir)
 
 STANDARD = set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL "
                "A C G U DA DC DG DT UNK N DN".split())
@@ -54,7 +56,10 @@ def token_residues(cif_path: Path) -> list[tuple[str, int]]:
 
 
 def calc_d0(n: np.ndarray, nucleic: bool) -> np.ndarray:
-    n = np.maximum(n.astype(float), 27.0)
+    # matches DunbrackLab/IPSAE calc_d0_array (the d0res variant): floor the count at
+    # 26 before the cube root, protein floor 1.0 / nucleic floor 2.0. (The scalar
+    # calc_d0 in that script floors at 27; we re-implement the per-residue array form.)
+    n = np.maximum(n.astype(float), 26.0)
     return np.maximum(2.0 if nucleic else 1.0, 1.24 * np.cbrt(n - 15.0) - 1.8)
 
 
@@ -176,6 +181,52 @@ def add_ptm_delta(rows: list[dict], metric: str) -> None:
                 Unit(u.entity, u.start, u.end, "unmod", u.kind, u.copies).slug for u in units))
             if twin:
                 r["delta_mod"] = round(float(r[metric]) - float(twin[metric]), 3)
+
+
+# symmetric (PRMT5) vs asymmetric (type-I PRMT) dimethylarginine: one residue,
+# same atom/token count, so a score difference between them is the methyl geometry,
+# not AF3's per-atom token confound
+_ISOMER = {"2MR": "SDMA", "DA2": "ADMA"}
+
+
+def _tile_isomer(entity_name: str, lo: int, hi: int, entities: dict) -> str | None:
+    """SDMA or ADMA if the entity's modified arginines in [lo, hi] are all one
+    dimethyl isomer; None if there is none, or a mix (not a clean comparison)."""
+    marks = {_ISOMER[s["ccd"]] for s in entities.get(entity_name, {}).get("ptms", [])
+             if lo <= s["pos"] <= hi and s["ccd"] in _ISOMER}
+    return next(iter(marks)) if len(marks) == 1 else None
+
+
+def add_iso_delta(rows: list[dict], metric: str, entities: dict) -> None:
+    """delta_iso = metric(SDMA tile) - metric(ADMA tile) for the same molecule,
+    tile window and partner interface. The two tiles differ only in arginine-methyl
+    geometry (symmetric vs asymmetric) -- same residue, same token count -- so unlike
+    ``delta_mod`` (modified vs unmodified, which adds tokens) this needs no token
+    correction. It is the token-matched PTM-dependence readout.
+
+    Requires both isomeric twins in the run (``controls: isomeric``); rows without a
+    matched twin keep an empty ``delta_iso`` and must fall back to ``delta_mod``."""
+    ident = molecular_identity(entities)
+    for r in rows:
+        r.setdefault("delta_iso", "")
+    groups: dict[tuple, dict[str, dict]] = {}
+    for r in rows:
+        if r.get("state") != "mod":
+            continue
+        lo, hi = int(r["tile_start"]), int(r["tile_end"])
+        iso = _tile_isomer(r["a"], lo, hi, entities)
+        if iso is None:
+            continue
+        parts = r["units"].split(";")
+        tgt = Unit.parse(parts[1]) if len(parts) > 1 else Unit.parse(parts[0])
+        key = (ident.get(r["a"], r["a"]), lo, hi,
+               ident.get(tgt.entity, tgt.entity), tgt.start, tgt.end)
+        groups.setdefault(key, {})[iso] = r
+    for g in groups.values():
+        if "SDMA" in g and "ADMA" in g:
+            d = round(float(g["SDMA"][metric]) - float(g["ADMA"][metric]), 3)
+            g["SDMA"]["delta_iso"] = d
+            g["ADMA"]["delta_iso"] = d
 
 
 def call_motifs(rows: list[dict], metric: str) -> list[dict]:

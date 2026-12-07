@@ -6,6 +6,7 @@ import sys
 import copy
 import json
 import re
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -279,6 +280,19 @@ class Unit:
 def job_name(stage: int, units: list[Unit]) -> str:
     """Lower-case, AF3-safe job name (AF3 sanitises names for output paths)."""
     return f"s{stage}_" + "_".join(u.slug for u in units)
+
+
+def molecular_identity(entities: dict | None) -> dict[str, str]:
+    """entity name -> a key that is the same molecule in any modification or
+    control state: its base UniProt accession, else its sequence, else its name.
+    Used to stop a protein's PTM-state / isomeric-control twins (same UniProt,
+    same sequence, e.g. SNRPD3 and SNRPD3_ADMA) counting as separate partners."""
+    out: dict[str, str] = {}
+    for name, e in (entities or {}).items():
+        acc = (e.get("uniprot") or "").split("-")[0].upper()
+        seq = e.get("sequence") or ""
+        out[name] = acc or (f"seq:{hashlib.sha1(seq.encode()).hexdigest()[:12]}" if seq else name)
+    return out
 
 
 def ranges_str(residues) -> str:

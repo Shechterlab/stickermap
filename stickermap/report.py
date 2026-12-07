@@ -21,8 +21,9 @@ CLAIMS = {
         "interface exists, not proof of binding and not an affinity. Treat hits as "
         "candidates; expect false positives at any single threshold."),
     2: ("Binding-site localisation", "the strongest-supported output: fragment-vs-domain "
-        "scanning localises an interface well. delta_mod (PTM switch) is a hypothesis only, "
-        "and is token-confounded unless read against a token-matched control."),
+        "scanning localises an interface well. For the PTM effect, delta_iso (SDMA vs ADMA, "
+        "token-matched) is the clean readout; delta_mod (modified vs unmodified) is a hypothesis "
+        "only and is token-confounded. Both are leads, not results."),
     3: ("Geometric compatibility", "overlap -> compete, disjoint -> co-bind is a structural "
         "inference about two partners on one construct. It is not cellular valency, "
         "stoichiometry or phase behaviour."),
@@ -64,6 +65,7 @@ def _controls(entities: dict, s2: list[dict]) -> list[str]:
     isomeric = any(n.endswith("_iso") for n in entities)
     mod_tiles = [r for r in s2 if r.get("state") == "mod"]
     with_twin = [r for r in mod_tiles if r.get("delta_mod") not in ("", None)]
+    with_iso = [r for r in mod_tiles if r.get("delta_iso") not in ("", None)]
     tick = lambda ok: "yes" if ok else "no"  # noqa: E731
     return [
         "| control | present | why it matters |",
@@ -71,10 +73,11 @@ def _controls(entities: dict, s2: list[dict]) -> list[str]:
         f"| composition scramble (low-complexity tiles) | {tick(scramble)} | a GR/RGG hit must "
         "beat its own shuffled sequence to be sequence-specific (`controls`) |",
         f"| unmodified twin (for delta_mod) | {len(with_twin)} of {len(mod_tiles)} mod tiles | "
-        "a PTM switch is read against the same tile unmodified |",
-        f"| token-matched isomeric PTM control | {tick(isomeric)} | SDMA and ADMA are isomers "
-        "(identical token count); a difference between them is chemistry, not the token confound "
-        "(`controls --isomeric`) |",
+        "a PTM switch is read against the same tile unmodified; token-confounded |",
+        f"| token-matched isomeric control (for delta_iso) | {len(with_iso)} of {len(mod_tiles)} "
+        f"mod tiles{'' if (with_iso or not isomeric) else ' (no matched pair)'} | SDMA and ADMA "
+        "are isomers (identical token count); a difference between them is chemistry, not the "
+        "token confound (`controls --isomeric`) — the clean PTM readout |",
     ]
 
 
@@ -109,12 +112,19 @@ def build(cfg: dict) -> str:
             L += _fdr_block(rows) + [""]
         if stage == 2:
             L += _controls(ents, rows) + [""]
+            iso = [r for r in rows if r.get("delta_iso") not in ("", None)
+                   and abs(float(r["delta_iso"])) > 0]
             switches = [r for r in rows if r.get("delta_mod") not in ("", None)
                         and abs(float(r["delta_mod"])) > 0]
+            if iso:
+                L += [f"{len(iso)} tiles show a token-matched isomer-dependent change "
+                      "(`delta_iso` = SDMA − ADMA ≠ 0) — the clean PTM readout. Each is a "
+                      "**hypothesis** needing a wet-lab test (FP/ITC, PRMT5 vs type-I PRMT "
+                      "inhibitor, R→K), not a result.", ""]
             if switches:
-                L += [f"{len(switches)} tiles show a PTM-dependent score change (`delta_mod` ≠ 0). "
-                      "Each is a **hypothesis** needing a wet-lab test (FP/ITC on modified vs "
-                      "unmodified peptide, R→K, a PRMT inhibitor), not a result.", ""]
+                L += [f"{len(switches)} tiles show a modified-vs-unmodified change (`delta_mod` ≠ 0); "
+                      "token-confounded (the modified residue adds tokens), so read against "
+                      "`delta_iso` where an isomeric twin exists.", ""]
 
     L += ["## How to read this", "",
           "- Rank candidates; do not treat a single threshold as a decision boundary.",
