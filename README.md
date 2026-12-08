@@ -283,6 +283,13 @@ nucleic-acid kind, under two backgrounds:
   modified ones sit closer to nucleic acid than their unmodified neighbours, that
   is a regulator hypothesis worth testing.
 
+Every cutoff is reported rather than one being chosen — 4 Å (heavy-atom contact),
+5 Å (the usual interface shell), 8 Å (proximity), plus whatever `--cutoff` adds. If
+the call flips between them it is a cutoff artefact, which is worth seeing.
+`distance_mode` says whether the release's contact tables carried ångström values
+at all; with only contact flags the cutoff does nothing and the test is the weaker
+binary one, reported once.
+
 Two things the table will not do. Distances come from deposited structures only:
 an empty `na_distance_a` means the residue was not resolved in contact, never that
 it is far away. And a site in an RGG/RG disordered region is not placed at all —

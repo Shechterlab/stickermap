@@ -39,7 +39,8 @@ SITE_COLS = ["entity", "uniprot", "pos", "residue", "methylated", "state", "n_st
              "na_type", "na_molecule", "na_pdb_entries", "in_na_region", "na_region",
              "rbns_consensus", "evidence"]
 
-ENRICH_COLS = ["protein_set", "background", "na_kind", "n_methylated", "n_methylated_near_na",
+ENRICH_COLS = ["protein_set", "background", "na_kind", "cutoff_a", "distance_mode",
+               "n_methylated", "n_methylated_near_na",
                "n_unmethylated", "n_unmethylated_near_na", "frac_methylated_near_na",
                "frac_unmethylated_near_na", "odds_ratio", "p_fisher", "median_distance_methylated",
                "median_distance_unmethylated", "note"]
@@ -190,50 +191,71 @@ def _near(row: dict, cutoff: float, kind: str) -> bool:
     return bool(row["na_contact"]) and not row["na_contact"].endswith("_near")
 
 
-def enrichment(rows: list[dict], cutoff: float = 5.0,
+def distance_mode(rows: list[dict]) -> str:
+    """Whether the release gave real distances or only contact flags.
+
+    ``distances`` means at least one residue carries an angstrom value, so the
+    cutoff means something. ``contact_flags_only`` means the contact tables
+    recorded that a residue touches nucleic acid but not how closely, so every
+    cutoff gives the same answer and the test is the weaker binary one."""
+    return "distances" if any(r["na_distance_a"] != "" for r in rows) else "contact_flags_only"
+
+
+def enrichment(rows: list[dict], cutoffs: tuple[float, ...] = (4.0, 5.0, 8.0),
                kinds: tuple[str, ...] = ("any", "rna", "dna")) -> list[dict]:
     """Are methylated arginines nearer nucleic acid than unmethylated ones?
 
-    Two backgrounds per nucleic-acid kind. ``all_arginines`` takes every arginine
-    in the protein; ``rgg_matched`` keeps only arginines inside an RGG patch that
-    holds at least one methylated and one unmethylated arginine, so sequence
+    Two backgrounds per nucleic-acid kind and cutoff. ``all_arginines`` takes every
+    arginine in the protein; ``rgg_matched`` keeps only arginines inside an RGG patch
+    that holds at least one methylated and one unmethylated arginine, so sequence
     composition is held fixed and only methylation status varies. The second is
     the one to believe; the first is reported because the gap between them is
-    itself informative."""
-    out = []
+    itself informative.
+
+    Every cutoff is reported rather than one being chosen: 4 A is a heavy-atom
+    contact, 5 A the usual interface shell, 8 A proximity. If the call flips
+    between them the result is a cutoff artefact, which is worth seeing."""
+    mode = distance_mode(rows)
     shared = {(r["entity"], r["rgg_patch"]) for r in rows if r["rgg_patch"]
               and r["methylated"] == "yes"}
     shared &= {(r["entity"], r["rgg_patch"]) for r in rows if r["rgg_patch"]
                and r["methylated"] == "no"}
+    backgrounds = (
+        ("all_arginines", rows, "every arginine in the set; RGG composition not controlled"),
+        ("rgg_matched", [r for r in rows if (r["entity"], r["rgg_patch"]) in shared],
+         f"arginines in {len(shared)} RGG patch(es) holding both states"),
+    )
+    # with flags and no distances every cutoff gives the same table, so report one
+    out = []
     for kind in kinds:
-        for bg, subset, note in (
-            ("all_arginines", rows,
-             "every arginine in the set; RGG composition not controlled"),
-            ("rgg_matched", [r for r in rows if (r["entity"], r["rgg_patch"]) in shared],
-             f"arginines in {len(shared)} RGG patch(es) holding both states"),
-        ):
-            meth = [r for r in subset if r["methylated"] == "yes"]
-            unmeth = [r for r in subset if r["methylated"] == "no"]
-            a = sum(_near(r, cutoff, kind) for r in meth)
-            c = sum(_near(r, cutoff, kind) for r in unmeth)
-            b, d = len(meth) - a, len(unmeth) - c
-            orr = ((a * d) / (b * c)) if b and c else ""
-            out.append({
-                "protein_set": ",".join(sorted({r["entity"] for r in subset})) or "-",
-                "background": bg, "na_kind": kind,
-                "n_methylated": len(meth), "n_methylated_near_na": a,
-                "n_unmethylated": len(unmeth), "n_unmethylated_near_na": c,
-                "frac_methylated_near_na": round(a / len(meth), 3) if meth else "",
-                "frac_unmethylated_near_na": round(c / len(unmeth), 3) if unmeth else "",
-                "odds_ratio": round(orr, 3) if orr != "" else "",
-                "p_fisher": round(_fisher_right(a, b, c, d), 5),
-                "median_distance_methylated": _median(
-                    [float(r["na_distance_a"]) for r in meth if r["na_distance_a"] != ""]),
-                "median_distance_unmethylated": _median(
-                    [float(r["na_distance_a"]) for r in unmeth if r["na_distance_a"] != ""]),
-                "note": note,
-            })
+        for cutoff in (cutoffs if mode == "distances" else cutoffs[:1]):
+            for bg, subset, note in backgrounds:
+                out.append(_cell(subset, bg, kind, cutoff, mode, note))
     return out
+
+
+def _cell(subset: list[dict], bg: str, kind: str, cutoff: float, mode: str, note: str) -> dict:
+    meth = [r for r in subset if r["methylated"] == "yes"]
+    unmeth = [r for r in subset if r["methylated"] == "no"]
+    a = sum(_near(r, cutoff, kind) for r in meth)
+    c = sum(_near(r, cutoff, kind) for r in unmeth)
+    b, d = len(meth) - a, len(unmeth) - c
+    orr = ((a * d) / (b * c)) if b and c else ""
+    return {
+        "protein_set": ",".join(sorted({r["entity"] for r in subset})) or "-",
+        "background": bg, "na_kind": kind, "cutoff_a": cutoff, "distance_mode": mode,
+        "n_methylated": len(meth), "n_methylated_near_na": a,
+        "n_unmethylated": len(unmeth), "n_unmethylated_near_na": c,
+        "frac_methylated_near_na": round(a / len(meth), 3) if meth else "",
+        "frac_unmethylated_near_na": round(c / len(unmeth), 3) if unmeth else "",
+        "odds_ratio": round(orr, 3) if orr != "" else "",
+        "p_fisher": round(_fisher_right(a, b, c, d), 5),
+        "median_distance_methylated": _median(
+            [float(r["na_distance_a"]) for r in meth if r["na_distance_a"] != ""]),
+        "median_distance_unmethylated": _median(
+            [float(r["na_distance_a"]) for r in unmeth if r["na_distance_a"] != ""]),
+        "note": note,
+    }
 
 
 def summary(rows: list[dict]) -> dict:

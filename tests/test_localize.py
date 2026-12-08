@@ -188,3 +188,51 @@ def test_localize_command_refuses_a_run_with_no_sites(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="site_context.release"):
         cli.cmd_localize({"workdir": str(tmp_path)},
                          argparse.Namespace(marks="methylarginine", cutoff=5.0, out=None))
+
+
+# ---- cutoff sweep and distance mode -------------------------------------------
+
+def test_distance_mode_reports_flags_when_the_release_has_no_distances():
+    with_dist = {"P": _protein("RGRGRG", sites=[(1, "me2s")], contacts={1: _contact(3.0)})}
+    no_dist = {"P": _protein("RGRGRG", sites=[(1, "me2s")], contacts={1: _contact(None)})}
+    assert localize.distance_mode(localize.site_rows(with_dist)) == "distances"
+    assert localize.distance_mode(localize.site_rows(no_dist)) == "contact_flags_only"
+
+
+def test_a_contact_without_a_distance_still_counts_as_near():
+    rows = localize.site_rows({"P": _protein("RGRGRG", sites=[(1, "me2s")],
+                                             contacts={1: _contact(None)})})
+    assert rows[0]["na_distance_a"] == "" and rows[0]["na_contact"] == "rna"
+    assert localize._near(rows[0], 4.0, "any") is True
+
+
+def test_one_cutoff_only_when_there_are_no_distances():
+    rows = localize.site_rows({"P": _protein("RGRGRG", sites=[(1, "me2s")],
+                                             contacts={1: _contact(None)})})
+    enr = localize.enrichment(rows)
+    assert {r["cutoff_a"] for r in enr} == {4.0}
+    assert {r["distance_mode"] for r in enr} == {"contact_flags_only"}
+
+
+def test_the_sweep_shows_a_call_that_flips_with_the_cutoff():
+    # modified R1 at 6 A: outside 4 and 5, inside 8
+    rows = localize.site_rows({"P": _protein("RGRGRG", sites=[(1, "me2s")],
+                                             contacts={1: _contact(6.0)})})
+    near = {r["cutoff_a"]: r["n_methylated_near_na"]
+            for r in localize.enrichment(rows)
+            if r["background"] == "all_arginines" and r["na_kind"] == "any"}
+    assert near == {4.0: 0, 5.0: 0, 8.0: 1}
+
+
+def test_command_keeps_a_user_cutoff_in_the_sweep(tmp_path, monkeypatch, capsys):
+    import argparse
+    from stickermap import cli, entities
+    from stickermap.common import read_tsv
+
+    ents = {"P": _protein("RGRGRG", sites=[(1, "me2s")], contacts={1: _contact(3.0)})}
+    monkeypatch.setattr(entities, "load", lambda cfg: ents)
+    cli.cmd_localize({"workdir": str(tmp_path)},
+                     argparse.Namespace(marks="methylarginine", cutoff=6.5, out=None))
+    enr = read_tsv(tmp_path / "site_localization_enrichment.tsv")
+    assert {r["cutoff_a"] for r in enr} == {"4.0", "5.0", "6.5", "8.0"}
+    assert "distances: present" in capsys.readouterr().out

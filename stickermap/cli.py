@@ -254,7 +254,8 @@ def cmd_localize(cfg, args):
             "load, and site_context.na_contacts (or the release) for PDB distances.")
     out = Path(args.out) if args.out else Path(cfg["workdir"]) / "site_localization.tsv"
     write_tsv(out, rows, localize.SITE_COLS)
-    enr = localize.enrichment(rows, cutoff=args.cutoff)
+    cutoffs = tuple(sorted({args.cutoff, 4.0, 5.0, 8.0}))
+    enr = localize.enrichment(rows, cutoffs=cutoffs)
     write_tsv(out.with_name(out.stem + "_enrichment.tsv"), enr, localize.ENRICH_COLS)
     s = localize.summary(rows)
     print(f"Wrote {len(rows)} arginine rows ({s['methylated']} modified) to {out}")
@@ -263,16 +264,22 @@ def cmd_localize(cfg, args):
     print(f"  nucleic acid: {s['with_na_contact']} with a PDB contact, "
           f"{s['in_na_region']} inside a known binding region; {s['in_rgg']} in an RGG patch")
     print(f"  states: {s['states']}")
-    for r in enr:
-        if r["background"] == "rgg_matched" and r["na_kind"] == "any":
-            if not r["n_methylated"]:
-                print("  matched null: no RGG patch holds both a modified and an unmodified "
-                      "arginine, so the comparison is not available on this set.")
-            else:
-                print(f"  matched null (RGG patches, both states): "
-                      f"{r['frac_methylated_near_na']} of modified vs "
-                      f"{r['frac_unmethylated_near_na']} of unmodified arginines are within "
-                      f"{args.cutoff} A of nucleic acid (p={r['p_fisher']}).")
+    mode = localize.distance_mode(rows)
+    if mode == "contact_flags_only":
+        print("  distances: none in the contact tables, only contact flags, so the cutoff "
+              "does nothing and the test is the weaker binary one.")
+    else:
+        print(f"  distances: present, so the test is reported at every cutoff "
+              f"({', '.join(str(c) for c in cutoffs)} A).")
+    matched = [r for r in enr if r["background"] == "rgg_matched" and r["na_kind"] == "any"]
+    if matched and not matched[0]["n_methylated"]:
+        print("  matched null: no RGG patch holds both a modified and an unmodified arginine, "
+              "so the comparison is not available on this set.")
+    for r in matched:
+        if r["n_methylated"]:
+            print(f"  matched null at {r['cutoff_a']} A: {r['frac_methylated_near_na']} of "
+                  f"modified vs {r['frac_unmethylated_near_na']} of unmodified arginines are "
+                  f"near nucleic acid (p={r['p_fisher']}).")
     print("  Distances come from deposited structures only. An empty distance means the "
           "residue was not resolved in contact, never that it is far away.")
 
