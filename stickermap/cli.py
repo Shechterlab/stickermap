@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from . import (assemble, benchmark, combos, entities, figures, interactions, localize, network,
-               scheduler, score, sitecontext, sites)
+               netview, scheduler, score, sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -305,8 +305,10 @@ def cmd_network(cfg, args):
     out.mkdir(parents=True, exist_ok=True)
     write_tsv(out / "nodes.tsv", nodes, network.NODE_COLS)
     write_tsv(out / "edges.tsv", edges, network.EDGE_COLS)
+    (out / "network.html").write_text(netview.render(nodes, edges, title=args.title))
     s = network.summary(nodes, edges)
     print(f"Wrote {s['nodes']} nodes and {s['edges']} edges to {out}/")
+    print(f"  open {out / 'network.html'} to look at it")
     print(f"  nodes: {s['proteins']} proteins ({s['modified_proteins']} carrying a modified "
           f"site), {s['nucleic_acids']} nucleic acid")
     print(f"  edges by kind: {s['by_kind']}")
@@ -668,6 +670,7 @@ def main(argv=None):
                        help="interaction network of modified proteins and nucleic acids (no AF3 run)")
     p.add_argument("--include", default="all", choices=["all", "protein", "na"],
                    help="all edges, protein-protein only, or only edges touching a nucleic acid")
+    p.add_argument("--title", default="Modification network", help="title on the HTML picture")
     p.add_argument("--out", help="output directory (default: <workdir>/network)")
     p.set_defaults(fn=cmd_network)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")

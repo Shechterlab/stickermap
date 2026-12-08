@@ -30,8 +30,9 @@ so the CPU cost scales with the number of entities, not the number of jobs.
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
-./demo/run_demo.sh            # dry run with the mock predictor
+pip install -r requirements.txt     # or: conda env create -f environment.yml
+./demo/context/run.sh        # the fixture run: a network picture, no AF3 and no release
+./demo/run_demo.sh           # the full staged pipeline, with the mock predictor
 ```
 
 On a cluster, pick a site profile in `config.yaml` (`site: einstein` is the
@@ -262,8 +263,14 @@ Two commands write prior files you add to `priors:`:
 python -m stickermap -c config.yaml network        # needs site_context only
 ```
 
-Writes `work/network/nodes.tsv` and `edges.tsv`. `edges.tsv` imports into
-Cytoscape as it stands. Two things separate this from the priors that
+Writes `work/network/network.html` — **open that first**, it is the picture:
+proteins as circles, RNA as diamonds, DNA as squares, filled where the protein
+carries a modified site, sized by number of partners, with solid/dashed/dotted
+edges for observed/predicted/reported evidence and a hover tooltip on everything.
+One self-contained file, no internet and no JavaScript library.
+
+Beside it, `nodes.tsv` and `edges.tsv`. `edges.tsv` imports into Cytoscape as it
+stands. Two things separate this from the priors that
 `site-priors` builds from the same tables:
 
 - **Proteome-scoped, not screen-scoped.** `site-priors` keeps an edge only when

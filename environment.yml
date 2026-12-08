@@ -1,0 +1,13 @@
+# conda/mamba equivalent of requirements.txt.
+#   conda env create -f environment.yml && conda activate stickermap
+# Nothing here needs conda: the three dependencies are pure-Python wheels on PyPI,
+# so `pip install -r requirements.txt` into any environment works too. Use this file
+# if the rest of your stack is already conda-managed, which on an HPC module system
+# it usually is.
+name: stickermap
+channels: [conda-forge]
+dependencies:
+  - python>=3.10        # the code uses `X | None` annotations
+  - pyyaml
+  - numpy
+  - pytest

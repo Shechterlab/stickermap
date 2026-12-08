@@ -17,4 +17,7 @@ echo
 $S localize
 echo
 echo "Outputs:"
-find work -name '*.tsv' | sort | sed 's/^/  /'
+find work \( -name '*.tsv' -o -name '*.html' \) | sort | sed 's/^/  /'
+echo
+echo "Open this in a browser:"
+echo "  $PWD/work/network/network.html"
