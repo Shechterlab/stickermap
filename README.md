@@ -256,6 +256,33 @@ Two commands write prior files you add to `priors:`:
   the same bait against a protein with no interaction evidence to it.
 - `context-priors` — from shared condensates and the partner table (below).
 
+## The interaction network, with nucleic acids in it (`network`, no AF3 run)
+
+```bash
+python -m stickermap -c config.yaml network        # needs site_context only
+```
+
+Writes `work/network/nodes.tsv` and `edges.tsv`. `edges.tsv` imports into
+Cytoscape as it stands. Two things separate this from the priors that
+`site-priors` builds from the same tables:
+
+- **Proteome-scoped, not screen-scoped.** `site-priors` keeps an edge only when
+  both ends are entities in your config, because a prior exists to rank AF3 jobs.
+  Here every partner the release names is a node, screen or no screen.
+- **Nucleic acids are not dropped.** `site_interactions` carries `rna` and `dna`
+  partner records at the same per-site resolution as the protein ones, with the
+  same evidence and score columns. `site-priors` discards them (`partner_kind !=
+  protein`); `network` makes them nodes, so RNA and DNA need no separate layer.
+
+Every edge carries a `basis`, which is the point of the table: `observed` is a
+solved PDB interface, `predicted` is a pDockQ or ipTM from ProtVar/AFDB (the score
+is kept in `score`), `reported` is interaction evidence with no structure behind it.
+`sites` lists which modified residues the edge came from, so the modified end of a
+protein-protein edge stays recoverable. `--include protein` or `--include na`
+narrows to one layer. Where the release names no molecule for a nucleic-acid
+record, it joins one `rna:unnamed` or `dna:unnamed` node rather than inventing a
+transcript per row.
+
 ## Where the modified residues sit (`localize`, no AF3 run)
 
 Before asking a model anything, ask the structures. `localize` writes one row per

@@ -7,8 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import (assemble, benchmark, combos, entities, figures, interactions, localize, scheduler,
-               score, sitecontext, sites)
+from . import (assemble, benchmark, combos, entities, figures, interactions, localize, network,
+               scheduler, score, sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -282,6 +282,36 @@ def cmd_localize(cfg, args):
                   f"near nucleic acid (p={r['p_fisher']}).")
     print("  Distances come from deposited structures only. An empty distance means the "
           "residue was not resolved in contact, never that it is far away.")
+
+
+def cmd_network(cfg, args):
+    paths = cfg["site_context"]["site_interactions"]
+    if not paths:
+        raise SystemExit(
+            "No site_interactions tables. Set site_context.release with the marks you want in "
+            "site_context.release_marks, or site_context.site_interactions explicitly.")
+    nodes, edges = network.build(paths, include=args.include)
+    if not edges:
+        raise SystemExit("No interaction records counted as evidence in those tables.")
+    try:                      # annotate the proteins that are entities; the rest stand alone
+        ents = entities.load(cfg)
+        network.annotate(nodes, {e["uniprot"]: e for e in ents.values()
+                                 if e.get("kind") == "protein" and e.get("uniprot")})
+    except SystemExit:
+        pass                  # no entity file: a network does not need one
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "network"
+    out.mkdir(parents=True, exist_ok=True)
+    write_tsv(out / "nodes.tsv", nodes, network.NODE_COLS)
+    write_tsv(out / "edges.tsv", edges, network.EDGE_COLS)
+    s = network.summary(nodes, edges)
+    print(f"Wrote {s['nodes']} nodes and {s['edges']} edges to {out}/")
+    print(f"  nodes: {s['proteins']} proteins ({s['modified_proteins']} carrying a modified "
+          f"site), {s['nucleic_acids']} nucleic acid")
+    print(f"  edges by kind: {s['by_kind']}")
+    print(f"  edges by basis: {s['by_basis']}")
+    print("  edges.tsv imports into Cytoscape as is (a, b, plus the attribute columns).")
+    if not s["by_basis"].get("observed"):
+        print("  No edge here is structure-backed: every one is predicted or reported.")
 
 
 def cmd_preflight(cfg, args):
@@ -632,6 +662,12 @@ def main(argv=None):
                    help="angstroms from a nucleic-acid atom that counts as a contact")
     p.add_argument("--out", help="output TSV (default: <workdir>/site_localization.tsv)")
     p.set_defaults(fn=cmd_localize)
+    p = sub.add_parser("network",
+                       help="interaction network of modified proteins and nucleic acids (no AF3 run)")
+    p.add_argument("--include", default="all", choices=["all", "protein", "na"],
+                   help="all edges, protein-protein only, or only edges touching a nucleic acid")
+    p.add_argument("--out", help="output directory (default: <workdir>/network)")
+    p.set_defaults(fn=cmd_network)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
     p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
     p.set_defaults(fn=cmd_bench_prepare)
