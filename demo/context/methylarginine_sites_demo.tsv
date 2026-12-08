@@ -1,0 +1,9 @@
+uniprot_accession	position	residue	methyl_state	methyl_states_reported	dimethyl_type_neutral_loss	reference_sequence_md5	n_studies	interaction_classes	partners_binding_methylated	perturbation_calls	interaction_evidence	bound_nucleic_acid	bound_nucleic_acid_types	bound_sequence	bound_sequence_molecule	bound_sequence_entries
+Q00001	62	R	Rme2	Rme2s	SDMA	4C2C6AC12FBD0D44CB317C20FBB46FE1	7	rna_binding	DEMO_TUDOR1	PRMT5_knockdown:down	rna_crosslink;eclip	rna	mRNA	GGUAAGGA	pre-mRNA	3
+Q00001	64	R	Rme2	Rme2s	SDMA	4C2C6AC12FBD0D44CB317C20FBB46FE1	5	rna_binding			eclip	rna	mRNA			
+Q00001	88	R	Rme1	Rme1		4C2C6AC12FBD0D44CB317C20FBB46FE1	2									
+Q00001	106	R	Rme2	Rme2a	ADMA	4C2C6AC12FBD0D44CB317C20FBB46FE1	4	protein_binding		PRMT1_inhibition:down						
+Q00002	72	R	Rme2	Rme2a	ADMA	FEB9B96B881F4DAAEF83B1416CFAAF3D	3									
+Q00003	110	R	Rme2	Rme2s	SDMA	F9F693F4C93C6646B7AF860B02E764E6	9	rna_binding;protein_binding	DEMO_TUDOR1	PRMT5_knockdown:down	pdb_rna	rna	snRNA	AAUUUGUGG	U1 snRNA	2
+Q00003	112	R	Rme2	Rme2s	SDMA	F9F693F4C93C6646B7AF860B02E764E6	6	protein_binding	DEMO_TUDOR1							
+Q00003	125	R	Rme	Rme		F9F693F4C93C6646B7AF860B02E764E6	1									

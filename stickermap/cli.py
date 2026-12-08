@@ -290,7 +290,9 @@ def cmd_network(cfg, args):
         raise SystemExit(
             "No site_interactions tables. Set site_context.release with the marks you want in "
             "site_context.release_marks, or site_context.site_interactions explicitly.")
-    nodes, edges = network.build(paths, include=args.include)
+    # the mark a table covers is in its name (<mark>_site_interactions_<version>.tsv)
+    marks = {p: Path(p).name.split("_site_interactions")[0] for p in paths}
+    nodes, edges = network.build(paths, marks_by_path=marks, include=args.include)
     if not edges:
         raise SystemExit("No interaction records counted as evidence in those tables.")
     try:                      # annotate the proteins that are entities; the rest stand alone

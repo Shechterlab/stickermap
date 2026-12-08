@@ -38,7 +38,7 @@ def test_unnamed_nucleic_acid_rows_collect_on_one_node():
     assert sum(1 for n in nodes if n["kind"] == "rna") == 1   # no invented transcripts
     assert len(edges) == 2
     rna = next(n for n in nodes if n["kind"] == "rna")
-    assert rna["degree"] == 0 or rna["n_partners_protein"] >= 0
+    assert rna["n_partners_protein"] == 2 and rna["degree"] == 2
 
 
 def test_a_protein_nucleic_acid_edge_always_runs_protein_first():
@@ -229,3 +229,60 @@ def test_network_command_refuses_without_tables(tmp_path):
     with pytest.raises(SystemExit, match="site_context.release"):
         cli.cmd_network({"workdir": str(tmp_path), "site_context": {"site_interactions": []}},
                         argparse.Namespace(include="all", out=None))
+
+
+def test_a_nucleic_acid_node_carries_its_degree():
+    rows = [_row("Q13227:R1", "rna", "U1", evidence_type="pdb_rna", source="PDBe-KB"),
+            _row("P35637:R2", "rna", "U1", evidence_type="pdb_rna", source="PDBe-KB")]
+    nodes, _ = network.build_from_rows(rows)
+    rna = next(n for n in nodes if n["node"] == "rna:U1")
+    assert rna["n_partners_protein"] == 2 and rna["degree"] == 2
+
+
+def test_an_observed_nucleic_acid_contact_weighs_the_same_as_a_protein_one():
+    # interactions.edge_weight only knows pdb_protein, so a pdb_rna row would
+    # otherwise be called observed and weighted as "other"
+    rows = [_row("Q13227:R1", "protein", "P62318", evidence_type="pdb_protein", source="PDBe-KB"),
+            _row("Q13227:R1", "rna", "U1", evidence_type="pdb_rna", source="PDBe-KB"),
+            _row("Q13227:R1", "dna", "site", evidence_type="pdb_dna", source="PDBe-KB")]
+    _, edges = network.build_from_rows(rows)
+    assert {e["weight"] for e in edges} == {"0.900"}
+    assert {e["basis"] for e in edges} == {"observed"}
+
+
+def test_the_command_takes_the_mark_from_the_table_name(tmp_path, monkeypatch):
+    import argparse
+    from stickermap import cli, entities
+    from stickermap.common import read_tsv
+
+    path = _table(tmp_path, [_row("Q13227:R1", "protein", "P62318",
+                                  evidence_type="pdb_protein", source="PDBe-KB")])
+    monkeypatch.setattr(entities, "load", lambda cfg: {})
+    cli.cmd_network({"workdir": str(tmp_path / "w"), "site_context": {"site_interactions": [path]}},
+                    argparse.Namespace(include="all", out=None))
+    nodes = read_tsv(tmp_path / "w" / "network" / "nodes.tsv")
+    assert next(n for n in nodes if n["node"] == "Q13227")["marks"] == "methylarginine"
+
+
+def test_the_fixture_run_produces_the_documented_tables(tmp_path):
+    """demo/context/run.sh is the fastest way to see the output shape, so it is
+    covered: if the fixture or either command drifts, this fails."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parent.parent / "demo" / "context"
+    work = tmp_path / "context"
+    shutil.copytree(src, work, ignore=shutil.ignore_patterns("work", "__pycache__"))
+    import os
+    import sys
+    repo = str(Path(__file__).resolve().parent.parent)
+    env = {**os.environ, "PYTHONPATH": repo,
+           "PATH": os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")}
+    r = subprocess.run(["bash", "run.sh"], cwd=work, capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    for rel in ("work/network/nodes.tsv", "work/network/edges.tsv",
+                "work/site_localization.tsv", "work/site_localization_enrichment.tsv"):
+        assert (work / rel).exists(), rel
+    assert "8 nodes and 10 edges" in r.stdout
+    assert "distances: present" in r.stdout          # the JSON round-trip bug would undo this

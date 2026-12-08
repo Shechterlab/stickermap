@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .common import read_tsv
-from .interactions import base_acc, edge_weight
+from .interactions import _W_OBSERVED, base_acc, edge_weight
 
 NODE_COLS = ["node", "kind", "accession", "gene", "modified", "n_sites", "marks", "states",
              "na_types", "n_partners_protein", "n_partners_na", "degree", "detail"]
@@ -37,6 +37,15 @@ _NA_KINDS = ("rna", "dna")
 # evidence_type / source -> how much the edge is worth believing
 _OBSERVED = {"pdb_protein", "pdb_rna", "pdb_dna", "pdb_nucleic_acid"}
 _PREDICTED_SOURCES = {"ProtVar", "AFDB"}
+
+
+def _weight(row: dict) -> float:
+    """``interactions.edge_weight`` only counts ``pdb_protein`` as a solved
+    interface, because the priors path never sees a nucleic-acid row. A deposited
+    protein-RNA or protein-DNA contact is structure too, so it weighs the same."""
+    if row.get("evidence_type", "") in _OBSERVED:
+        return _W_OBSERVED
+    return edge_weight(row)
 
 
 def _basis(row: dict) -> str:
@@ -122,13 +131,13 @@ def _build(tagged: list[tuple[dict, str]], include: str) -> tuple[list[dict], li
             if b_kind != "protein":
                 na_types[acc].add(b_kind)
             partners[acc]["protein" if b_kind == "protein" else "na"].add(b)
-            if b_kind == "protein":
-                partners[b]["protein"].add(acc)
+            # the other end gets the edge too, or a nucleic-acid node ends up degree 0
+            partners[b]["protein"].add(acc)
             # protein-protein is undirected, so order the ends; a protein-nucleic-acid
             # edge always runs protein -> nucleic acid
             lo, hi = sorted((acc, b)) if b_kind == "protein" else (acc, b)
             key = (lo, hi, row.get("source", ""), row.get("evidence_type", ""))
-            w, basis = edge_weight(row), _basis(row)
+            w, basis = _weight(row), _basis(row)
             cur = agg.get(key)
             if cur is None:
                 agg[key] = {"a": lo, "b": hi,

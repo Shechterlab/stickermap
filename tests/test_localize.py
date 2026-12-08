@@ -236,3 +236,16 @@ def test_command_keeps_a_user_cutoff_in_the_sweep(tmp_path, monkeypatch, capsys)
     enr = read_tsv(tmp_path / "site_localization_enrichment.tsv")
     assert {r["cutoff_a"] for r in enr} == {"4.0", "5.0", "6.5", "8.0"}
     assert "distances: present" in capsys.readouterr().out
+
+
+def test_contacts_survive_the_entities_json_round_trip():
+    """entities.load caches to entities.json, and JSON makes every key a string, so
+    an int-keyed contact table comes back string-keyed. The lookup must still hit."""
+    import json
+
+    ent = _protein("RGRGRG", sites=[(1, "me2s")], contacts={1: _contact(3.1)})
+    round_tripped = json.loads(json.dumps({"P": ent}))
+    assert list(round_tripped["P"]["na_contacts"]) == ["1"]      # the shape that broke it
+    rows = localize.site_rows(round_tripped)
+    assert rows[0]["na_distance_a"] == 3.1 and rows[0]["na_contact"] == "rna"
+    assert localize.distance_mode(rows) == "distances"

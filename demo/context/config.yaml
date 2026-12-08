@@ -1,0 +1,12 @@
+# Fixture run: every value in this directory is invented to show the output shape.
+# See README.md. No network access and no AF3 run is needed.
+workdir: work
+entities: entities.json
+site: mock
+site_context:
+  tables: [methylarginine_sites_demo.tsv]
+  na_contacts: [methylarginine_na_contacts_demo.tsv]
+  na_regions: nucleic_acid_regions_demo.tsv
+  site_interactions: [methylarginine_site_interactions_demo.tsv]
+  model_marks: [methylarginine]
+  rme2_default: DA2

@@ -107,8 +107,13 @@ def _na_region(pos: int, ent: dict) -> dict | None:
 
 
 def _best_contact(pos: int, ent: dict) -> dict | None:
-    """Closest observed nucleic-acid contact at this residue, direct before near."""
-    hits = (ent.get("na_contacts") or {}).get(pos) or []
+    """Closest observed nucleic-acid contact at this residue, direct before near.
+
+    The residue keys arrive as ints from the loader but as strings when the entity
+    came back through ``entities.json``, which JSON turns every key into, so both
+    are tried."""
+    contacts = ent.get("na_contacts") or {}
+    hits = contacts.get(pos) or contacts.get(str(pos)) or []
     if not hits:
         return None
     return min(hits, key=lambda h: (h["near"], h["distance"] if h["distance"] is not None else 1e9))

@@ -1,0 +1,14 @@
+site_id	partner_kind	partner_accession	evidence_type	source	score	counts_as_evidence
+Q00001:R62	protein	Q00002	pdb_protein	PDBe-KB		true
+Q00001:R62	rna	pre-mRNA	pdb_rna	PDBe-KB		true
+Q00001:R64	rna	pre-mRNA	rna_crosslink	IntAct		true
+Q00001:R106	protein	P12345	predicted_interface	AFDB	0.71	true
+Q00001:R106	protein	Q00003	binding_region	IntAct		true
+Q00001:R88	protein	Q99999	predicted_contact	ProtVar	0.34	true
+Q00002:R72	protein	Q00003	pdb_protein	PDBe-KB		true
+Q00003:R110	rna	U1 snRNA	pdb_rna	PDBe-KB		true
+Q00003:R110	protein	Q00002	pdb_protein	PDBe-KB		true
+Q00003:R112	protein	Q00002	predicted_interface	AFDB	0.55	true
+Q00003:R110	dna		dna_crosslink	IntAct		true
+Q00003:R125	self	Q00003	pdb_protein	PDBe-KB		true
+Q00001:R64	protein	Q00002	predicted_interface	AFDB	0.22	false
