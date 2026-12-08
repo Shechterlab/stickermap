@@ -256,6 +256,40 @@ Two commands write prior files you add to `priors:`:
   the same bait against a protein with no interaction evidence to it.
 - `context-priors` — from shared condensates and the partner table (below).
 
+## Where the modified residues sit (`localize`, no AF3 run)
+
+Before asking a model anything, ask the structures. `localize` writes one row per
+arginine in the screened proteins — modified or not — saying where it sits and how
+close it comes to nucleic acid in a deposited structure:
+
+```bash
+python -m stickermap -c config.yaml localize        # needs site_context only
+```
+
+`work/site_localization.tsv` holds, per residue: `state` (SDMA/ADMA/MMA/unknown),
+`context` and `context_kind` (a named domain, so a pose is meaningful; an IDR, so
+it is not; or unannotated), `rgg_patch`, `na_distance_a` and `na_pdb_entries` from
+the release's PDB contact tables, `in_na_region`, and `rbns_consensus`.
+
+`work/site_localization_enrichment.tsv` answers the regulator question, per
+nucleic-acid kind, under two backgrounds:
+
+- `all_arginines` — every arginine in the set. Read it, but do not believe it.
+  Arginine methylation happens on RGG/RG, and RGG/RG is itself an RNA-binding
+  motif, so an enrichment here can be a restatement of what RGG is.
+- `rgg_matched` — only arginines inside an RGG patch that holds both a modified
+  and an unmodified arginine. Composition is held fixed and only methylation
+  status varies, so this is the comparison that carries information. If the
+  modified ones sit closer to nucleic acid than their unmodified neighbours, that
+  is a regulator hypothesis worth testing.
+
+Two things the table will not do. Distances come from deposited structures only:
+an empty `na_distance_a` means the residue was not resolved in contact, never that
+it is far away. And a site in an RGG/RG disordered region is not placed at all —
+those regions bind nucleic acid as a fuzzy, electrostatically driven ensemble with
+no single pose, which is why `context_kind` is reported on every row. Sites in
+structured folds are the ones a predicted or deposited pose can speak to.
+
 ## Site context: PTMs and nucleic acids as modulators
 
 A PTM does not have to be modelled to be useful. With `site_context` set, known

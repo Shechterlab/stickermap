@@ -163,6 +163,9 @@ def attach_context(cfg: dict, ents: dict) -> None:
         if acc:
             sitecontext.merge_na_contacts(found, contacts.get(acc, {}))
         ent["context_sites"] = sorted(found, key=lambda x: (x["pos"], x["mark"]))
+        # kept per residue (not only on site rows) so the unmethylated arginines can
+        # serve as the matched null in `localize`
+        ent["na_contacts"] = contacts.get(acc, {}) if acc else {}
         ent["dense_regions"] = dense.get(acc, []) if acc else []
         # regions carry no MD5; keep only those that fit the sequence we use (same
         # release snapshot as the sites), as a coordinate sanity check

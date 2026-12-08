@@ -7,8 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import (assemble, benchmark, combos, entities, figures, interactions, scheduler, score,
-               sitecontext, sites)
+from . import (assemble, benchmark, combos, entities, figures, interactions, localize, scheduler,
+               score, sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -242,6 +242,39 @@ def _report(checks, label):
     print(f"{label}: {'FAILED: ' + ', '.join(failed) if failed else 'all hard checks passed'}")
     if failed:
         raise SystemExit(1)
+
+
+def cmd_localize(cfg, args):
+    ents = entities.load(cfg)
+    marks = tuple(m.strip() for m in args.marks.split(",") if m.strip())
+    rows = localize.site_rows(ents, marks)
+    if not any(r["methylated"] == "yes" for r in rows):
+        raise SystemExit(
+            "No modified sites found. Set site_context.release (or .tables) so the sites "
+            "load, and site_context.na_contacts (or the release) for PDB distances.")
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "site_localization.tsv"
+    write_tsv(out, rows, localize.SITE_COLS)
+    enr = localize.enrichment(rows, cutoff=args.cutoff)
+    write_tsv(out.with_name(out.stem + "_enrichment.tsv"), enr, localize.ENRICH_COLS)
+    s = localize.summary(rows)
+    print(f"Wrote {len(rows)} arginine rows ({s['methylated']} modified) to {out}")
+    print(f"  structural context: {s['in_fold']} in a named domain (a pose is meaningful), "
+          f"{s['in_idr']} in an IDR (it is not), {s['unannotated']} unannotated")
+    print(f"  nucleic acid: {s['with_na_contact']} with a PDB contact, "
+          f"{s['in_na_region']} inside a known binding region; {s['in_rgg']} in an RGG patch")
+    print(f"  states: {s['states']}")
+    for r in enr:
+        if r["background"] == "rgg_matched" and r["na_kind"] == "any":
+            if not r["n_methylated"]:
+                print("  matched null: no RGG patch holds both a modified and an unmodified "
+                      "arginine, so the comparison is not available on this set.")
+            else:
+                print(f"  matched null (RGG patches, both states): "
+                      f"{r['frac_methylated_near_na']} of modified vs "
+                      f"{r['frac_unmethylated_near_na']} of unmodified arginines are within "
+                      f"{args.cutoff} A of nucleic acid (p={r['p_fisher']}).")
+    print("  Distances come from deposited structures only. An empty distance means the "
+          "residue was not resolved in contact, never that it is far away.")
 
 
 def cmd_preflight(cfg, args):
@@ -585,6 +618,13 @@ def main(argv=None):
                    help="keep DNA windows single-stranded (default: add the complementary strand)")
     p.add_argument("--out", help="output JSON (default: <workdir>/context_nucleic_acids.json)")
     p.set_defaults(fn=cmd_context_nucleic_acids)
+    p = sub.add_parser("localize",
+                       help="place modified residues against nucleic-acid surfaces (no AF3 run)")
+    p.add_argument("--marks", default="methylarginine", help="marks to place (comma-separated)")
+    p.add_argument("--cutoff", type=float, default=5.0,
+                   help="angstroms from a nucleic-acid atom that counts as a contact")
+    p.add_argument("--out", help="output TSV (default: <workdir>/site_localization.tsv)")
+    p.set_defaults(fn=cmd_localize)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
     p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
     p.set_defaults(fn=cmd_bench_prepare)
