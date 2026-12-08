@@ -186,6 +186,7 @@ def merge_na_contacts(sites: list[dict], contacts: dict[int, list]) -> None:
                    "types": sorted({h["type"] for h in hits if h["type"]}),
                    "window": best["window"], "molecule": best["molecule"],
                    "entries": str(len({h["pdb"] for h in hits})),
+                   "distance": best["distance"],
                    "evidence": (s.get("na") or {}).get("evidence", [])}
 
 

@@ -1,0 +1,7 @@
+site_id	nucleic_acid	nucleic_acid_type	molecule_name	pdb_id	window_marked	closest_distance_a
+Q00001:R62	rna	RNA	pre-mRNA	6XYZ	GGU[A]AGGA	3.2
+Q00001:R64	rna	RNA	pre-mRNA	6XYZ	GGUA[A]GGA	4.6
+Q00001:R66	rna	RNA	pre-mRNA	6XYZ	GGUAA[G]GA	3.9
+Q00003:R110	rna	RNA	U1 snRNA	7ABC	AAU[U]UGUGG	2.9
+Q00003:R112	rna	RNA	U1 snRNA	7ABC	AAUU[U]GUGG	6.1
+Q00003:R114	rna	RNA	U1 snRNA	7ABC	AAUUU[G]UGG	7.4

@@ -1,0 +1,49 @@
+{
+ "proteins": {
+  "DEMO_RBP1": {
+   "uniprot": "Q00001",
+   "sequence": "MASNDYTQQATQSYGAYPTQPGQGYSQQSSQPYGQQSYSGYSQSTDTSGYGQSSYSSYGQSRGRGRGRGGRGRGGFRGRGRGDRGGFRGRGRGRGGFRGRGGFGGRGRGGFGGDRGGFGPGKMDSRGEHRQDRRERPY",
+   "domains": {
+    "RRM": [
+     1,
+     60
+    ]
+   },
+   "idrs": [
+    [
+     61,
+     138
+    ]
+   ]
+  },
+  "DEMO_TUDOR1": {
+   "uniprot": "Q00002",
+   "sequence": "MAKSGSGGGSPTSLWGLLFLSAALSLWPTSGEICGPGIDIRNDYQQLKRLENCTVIEGYLHILLISKAEDYRSYRFPKLTVITEYLLLFRVAGLESLGDLFPNLTVIRGWKLFYNYALVIFE",
+   "domains": {
+    "Tudor": [
+     1,
+     70
+    ]
+   },
+   "reads": [
+    "methylarginine"
+   ]
+  },
+  "DEMO_SMPROT": {
+   "uniprot": "Q00003",
+   "sequence": "MSIGVPIKVLHEAEGHIVTCETNTGEVYRGKLIEAEDNMNCQMSNITVTYRDGRVAQLEQVYIRGSKIRFLILPDMLKNAPMLKSMKNKNQGSGAGRGKAAILKAQVAARGRGRGMGRGNIFQKRR",
+   "domains": {
+    "Sm": [
+     1,
+     90
+    ]
+   },
+   "idrs": [
+    [
+     91,
+     126
+    ]
+   ]
+  }
+ }
+}

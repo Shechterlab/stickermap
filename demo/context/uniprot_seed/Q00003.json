@@ -1,0 +1,16 @@
+{
+ "primaryAccession": "Q00003",
+ "sequence": {
+  "value": "MSIGVPIKVLHEAEGHIVTCETNTGEVYRGKLIEAEDNMNCQMSNITVTYRDGRVAQLEQVYIRGSKIRFLILPDMLKNAPMLKSMKNKNQGSGAGRGKAAILKAQVAARGRGRGMGRGNIFQKRR"
+ },
+ "genes": [
+  {
+   "geneName": {
+    "value": "DEMOSMPROT"
+   }
+  }
+ ],
+ "features": [],
+ "uniProtKBCrossReferences": [],
+ "_note": "SYNTHETIC fixture record, not from UniProt. See demo/context/README.md."
+}

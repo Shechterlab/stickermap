@@ -7,8 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import (assemble, benchmark, combos, entities, figures, interactions, scheduler, score,
-               sitecontext, sites)
+from . import (assemble, benchmark, combos, entities, figures, interactions, localize, network,
+               scheduler, score, sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -242,6 +242,78 @@ def _report(checks, label):
     print(f"{label}: {'FAILED: ' + ', '.join(failed) if failed else 'all hard checks passed'}")
     if failed:
         raise SystemExit(1)
+
+
+def cmd_localize(cfg, args):
+    ents = entities.load(cfg)
+    marks = tuple(m.strip() for m in args.marks.split(",") if m.strip())
+    rows = localize.site_rows(ents, marks)
+    if not any(r["methylated"] == "yes" for r in rows):
+        raise SystemExit(
+            "No modified sites found. Set site_context.release (or .tables) so the sites "
+            "load, and site_context.na_contacts (or the release) for PDB distances.")
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "site_localization.tsv"
+    write_tsv(out, rows, localize.SITE_COLS)
+    cutoffs = tuple(sorted({args.cutoff, 4.0, 5.0, 8.0}))
+    enr = localize.enrichment(rows, cutoffs=cutoffs)
+    write_tsv(out.with_name(out.stem + "_enrichment.tsv"), enr, localize.ENRICH_COLS)
+    s = localize.summary(rows)
+    print(f"Wrote {len(rows)} arginine rows ({s['methylated']} modified) to {out}")
+    print(f"  structural context: {s['in_fold']} in a named domain (a pose is meaningful), "
+          f"{s['in_idr']} in an IDR (it is not), {s['unannotated']} unannotated")
+    print(f"  nucleic acid: {s['with_na_contact']} with a PDB contact, "
+          f"{s['in_na_region']} inside a known binding region; {s['in_rgg']} in an RGG patch")
+    print(f"  states: {s['states']}")
+    mode = localize.distance_mode(rows)
+    if mode == "contact_flags_only":
+        print("  distances: none in the contact tables, only contact flags, so the cutoff "
+              "does nothing and the test is the weaker binary one.")
+    else:
+        print(f"  distances: present, so the test is reported at every cutoff "
+              f"({', '.join(str(c) for c in cutoffs)} A).")
+    matched = [r for r in enr if r["background"] == "rgg_matched" and r["na_kind"] == "any"]
+    if matched and not matched[0]["n_methylated"]:
+        print("  matched null: no RGG patch holds both a modified and an unmodified arginine, "
+              "so the comparison is not available on this set.")
+    for r in matched:
+        if r["n_methylated"]:
+            print(f"  matched null at {r['cutoff_a']} A: {r['frac_methylated_near_na']} of "
+                  f"modified vs {r['frac_unmethylated_near_na']} of unmodified arginines are "
+                  f"near nucleic acid (p={r['p_fisher']}).")
+    print("  Distances come from deposited structures only. An empty distance means the "
+          "residue was not resolved in contact, never that it is far away.")
+
+
+def cmd_network(cfg, args):
+    paths = cfg["site_context"]["site_interactions"]
+    if not paths:
+        raise SystemExit(
+            "No site_interactions tables. Set site_context.release with the marks you want in "
+            "site_context.release_marks, or site_context.site_interactions explicitly.")
+    # the mark a table covers is in its name (<mark>_site_interactions_<version>.tsv)
+    marks = {p: Path(p).name.split("_site_interactions")[0] for p in paths}
+    nodes, edges = network.build(paths, marks_by_path=marks, include=args.include)
+    if not edges:
+        raise SystemExit("No interaction records counted as evidence in those tables.")
+    try:                      # annotate the proteins that are entities; the rest stand alone
+        ents = entities.load(cfg)
+        network.annotate(nodes, {e["uniprot"]: e for e in ents.values()
+                                 if e.get("kind") == "protein" and e.get("uniprot")})
+    except SystemExit:
+        pass                  # no entity file: a network does not need one
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "network"
+    out.mkdir(parents=True, exist_ok=True)
+    write_tsv(out / "nodes.tsv", nodes, network.NODE_COLS)
+    write_tsv(out / "edges.tsv", edges, network.EDGE_COLS)
+    s = network.summary(nodes, edges)
+    print(f"Wrote {s['nodes']} nodes and {s['edges']} edges to {out}/")
+    print(f"  nodes: {s['proteins']} proteins ({s['modified_proteins']} carrying a modified "
+          f"site), {s['nucleic_acids']} nucleic acid")
+    print(f"  edges by kind: {s['by_kind']}")
+    print(f"  edges by basis: {s['by_basis']}")
+    print("  edges.tsv imports into Cytoscape as is (a, b, plus the attribute columns).")
+    if not s["by_basis"].get("observed"):
+        print("  No edge here is structure-backed: every one is predicted or reported.")
 
 
 def cmd_preflight(cfg, args):
@@ -585,6 +657,19 @@ def main(argv=None):
                    help="keep DNA windows single-stranded (default: add the complementary strand)")
     p.add_argument("--out", help="output JSON (default: <workdir>/context_nucleic_acids.json)")
     p.set_defaults(fn=cmd_context_nucleic_acids)
+    p = sub.add_parser("localize",
+                       help="place modified residues against nucleic-acid surfaces (no AF3 run)")
+    p.add_argument("--marks", default="methylarginine", help="marks to place (comma-separated)")
+    p.add_argument("--cutoff", type=float, default=5.0,
+                   help="angstroms from a nucleic-acid atom that counts as a contact")
+    p.add_argument("--out", help="output TSV (default: <workdir>/site_localization.tsv)")
+    p.set_defaults(fn=cmd_localize)
+    p = sub.add_parser("network",
+                       help="interaction network of modified proteins and nucleic acids (no AF3 run)")
+    p.add_argument("--include", default="all", choices=["all", "protein", "na"],
+                   help="all edges, protein-protein only, or only edges touching a nucleic acid")
+    p.add_argument("--out", help="output directory (default: <workdir>/network)")
+    p.set_defaults(fn=cmd_network)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
     p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
     p.set_defaults(fn=cmd_bench_prepare)
