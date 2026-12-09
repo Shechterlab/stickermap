@@ -201,7 +201,7 @@ def test_network_command_writes_both_tables(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(entities, "load", lambda cfg: {})
     cfg = {"workdir": str(tmp_path / "work"),
            "site_context": {"site_interactions": [path]}}
-    cli.cmd_network(cfg, argparse.Namespace(include="all", out=None))
+    cli.cmd_network(cfg, argparse.Namespace(include="all", out=None, title="T"))
     out = tmp_path / "work" / "network"
     assert [r["node"] for r in read_tsv(out / "nodes.tsv")] == ["P62318", "Q13227", "rna:U1 snRNA"]
     assert list(read_tsv(out / "edges.tsv")[0]) == network.EDGE_COLS
@@ -217,7 +217,7 @@ def test_network_command_says_when_nothing_is_structure_backed(tmp_path, monkeyp
                                   evidence_type="binding_region", source="IntAct")])
     monkeypatch.setattr(entities, "load", lambda cfg: {})
     cli.cmd_network({"workdir": str(tmp_path / "w"), "site_context": {"site_interactions": [path]}},
-                    argparse.Namespace(include="all", out=None))
+                    argparse.Namespace(include="all", out=None, title="T"))
     assert "No edge here is structure-backed" in capsys.readouterr().out
 
 
@@ -228,7 +228,7 @@ def test_network_command_refuses_without_tables(tmp_path):
 
     with pytest.raises(SystemExit, match="site_context.release"):
         cli.cmd_network({"workdir": str(tmp_path), "site_context": {"site_interactions": []}},
-                        argparse.Namespace(include="all", out=None))
+                        argparse.Namespace(include="all", out=None, title="T"))
 
 
 def test_a_nucleic_acid_node_carries_its_degree():
@@ -259,7 +259,7 @@ def test_the_command_takes_the_mark_from_the_table_name(tmp_path, monkeypatch):
                                   evidence_type="pdb_protein", source="PDBe-KB")])
     monkeypatch.setattr(entities, "load", lambda cfg: {})
     cli.cmd_network({"workdir": str(tmp_path / "w"), "site_context": {"site_interactions": [path]}},
-                    argparse.Namespace(include="all", out=None))
+                    argparse.Namespace(include="all", out=None, title="T"))
     nodes = read_tsv(tmp_path / "w" / "network" / "nodes.tsv")
     assert next(n for n in nodes if n["node"] == "Q13227")["marks"] == "methylarginine"
 
@@ -286,3 +286,57 @@ def test_the_fixture_run_produces_the_documented_tables(tmp_path):
         assert (work / rel).exists(), rel
     assert "8 nodes and 10 edges" in r.stdout
     assert "distances: present" in r.stdout          # the JSON round-trip bug would undo this
+
+
+# ---- the picture ---------------------------------------------------------------
+
+def test_the_html_picture_is_self_contained_and_shows_every_node():
+    from stickermap import netview
+
+    rows = [_row("Q13227:R1", "protein", "P62318", evidence_type="pdb_protein", source="PDBe-KB"),
+            _row("Q13227:R2", "rna", "U1 snRNA", evidence_type="pdb_rna", source="PDBe-KB"),
+            _row("Q13227:R3", "dna", "", evidence_type="dna_crosslink", source="IntAct"),
+            _row("Q13227:R4", "protein", "P00001", evidence_type="predicted_interface",
+                 source="AFDB", score="0.7")]
+    nodes, edges = network.build_from_rows(rows)
+    html = netview.render(nodes, edges, title="T")
+    assert html.startswith("<!DOCTYPE html>")
+    assert "<script" not in html and "http://" not in html and "https://" not in html
+    assert html.count("<title>") == 1 + len(nodes) + len(edges)   # doc + one tooltip each
+    assert "U1 snRNA" in html and "DNA (unnamed)" in html
+    for basis in ("Observed interface (structure)", "Predicted (pDockQ / ipTM)",
+                  "Reported (no structure)"):
+        assert basis in html
+    assert 'data-theme="dark"' in html          # dark mode is selected, not an auto flip
+
+
+def test_the_layout_is_deterministic():
+    from stickermap import netview
+
+    rows = [_row(f"Q1322{i}:R1", "protein", f"P0000{i}", evidence_type="pdb_protein",
+                 source="PDBe-KB") for i in range(5)]
+    nodes, edges = network.build_from_rows(rows)
+    assert netview.layout(nodes, edges) == netview.layout(nodes, edges)
+
+
+def test_the_picture_survives_an_empty_or_single_node_graph():
+    from stickermap import netview
+
+    assert netview.layout([], []) == {}
+    nodes, edges = network.build_from_rows(
+        [_row("Q13227:R1", "protein", "P62318", evidence_type="pdb_protein", source="PDBe-KB")])
+    assert "<svg" in netview.render(nodes, edges)
+
+
+def test_the_command_writes_the_picture_beside_the_tables(tmp_path, monkeypatch, capsys):
+    import argparse
+    from stickermap import cli, entities
+
+    path = _table(tmp_path, [_row("Q13227:R1", "rna", "U1", evidence_type="pdb_rna",
+                                  source="PDBe-KB")])
+    monkeypatch.setattr(entities, "load", lambda cfg: {})
+    cli.cmd_network({"workdir": str(tmp_path / "w"), "site_context": {"site_interactions": [path]}},
+                    argparse.Namespace(include="all", out=None, title="My network"))
+    html = (tmp_path / "w" / "network" / "network.html").read_text()
+    assert "My network" in html
+    assert "open" in capsys.readouterr().out

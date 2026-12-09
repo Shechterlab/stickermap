@@ -7,8 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import (assemble, benchmark, combos, entities, figures, interactions, localize, network,
-               scheduler, score, sitecontext, sites)
+from . import (assemble, benchmark, calibrate, combos, entities, figures, interactions, localize,
+               network, netview, scheduler, score, sitecontext, sites)
 from .common import (MODELS, calibration_path, load_config, model_suffix, parse_ranges,
                      read_tsv, run_dir, workdir, write_tsv)
 
@@ -305,8 +305,10 @@ def cmd_network(cfg, args):
     out.mkdir(parents=True, exist_ok=True)
     write_tsv(out / "nodes.tsv", nodes, network.NODE_COLS)
     write_tsv(out / "edges.tsv", edges, network.EDGE_COLS)
+    (out / "network.html").write_text(netview.render(nodes, edges, title=args.title))
     s = network.summary(nodes, edges)
     print(f"Wrote {s['nodes']} nodes and {s['edges']} edges to {out}/")
+    print(f"  open {out / 'network.html'} to look at it")
     print(f"  nodes: {s['proteins']} proteins ({s['modified_proteins']} carrying a modified "
           f"site), {s['nucleic_acids']} nucleic acid")
     print(f"  edges by kind: {s['by_kind']}")
@@ -314,6 +316,80 @@ def cmd_network(cfg, args):
     print("  edges.tsv imports into Cytoscape as is (a, b, plus the attribute columns).")
     if not s["by_basis"].get("observed"):
         print("  No edge here is structure-backed: every one is predicted or reported.")
+
+
+def _sequences_for(cfg, names: set[str]) -> dict[str, str]:
+    """accession -> sequence, from the UniProt records `fetch` already cached.
+
+    Network nodes are proteome-scoped, so most are not entities in the config; the
+    cache is per accession, so a node that was never an entity simply has no entry
+    and its pairs are skipped with a count rather than an error."""
+    seqs = {}
+    try:
+        for e in entities.load(cfg).values():
+            if e.get("kind") == "protein" and e.get("uniprot"):
+                seqs[interactions.base_acc(e["uniprot"])] = e["sequence"]
+    except SystemExit:
+        pass
+    cache = Path(cfg["workdir"]) / "uniprot"
+    for acc in names - set(seqs):
+        path = cache / f"{acc}.json"
+        if path.exists():
+            try:
+                seqs[acc] = json.loads(path.read_text())["sequence"]["value"].upper()
+            except (KeyError, ValueError):
+                continue
+    return seqs
+
+
+def cmd_calibrate(cfg, args):
+    edges_path = Path(args.edges) if args.edges else Path(cfg["workdir"]) / "network" / "edges.tsv"
+    if not edges_path.exists():
+        raise SystemExit(f"Missing {edges_path}. Run 'network' first.")
+    edges = read_tsv(edges_path)
+    names = {e[k] for e in edges for k in ("a", "b") if e.get("edge_kind") == "protein-protein"}
+    seqs = _sequences_for(cfg, names)
+    if not seqs:
+        raise SystemExit(
+            "No sequences available. Run 'fetch' with these proteins as entities, or point "
+            "--edges at a network built from a set whose UniProt records are cached.")
+    lengths = {n: len(s) for n, s in seqs.items()}
+    rows, notes = calibrate.select_pairs(edges, lengths, n=args.n, seed=args.seed,
+                                         max_residues=args.max_residues)
+    if not rows:
+        raise SystemExit(
+            "No usable positives: the network has no protein-protein edge with basis "
+            "'observed' whose sequences are available. Without known-true pairs there is "
+            "nothing to calibrate against.")
+    out = Path(args.out) if args.out else Path(cfg["workdir"]) / "calibration"
+    out.mkdir(parents=True, exist_ok=True)
+    write_tsv(out / "manifest.tsv", rows, calibrate.MANIFEST_COLS)
+    msa = {}
+    if args.msa_dir:
+        for n in names:
+            cand = Path(args.msa_dir) / f"{n}.a3m"
+            if cand.exists():
+                msa[n] = str(cand)
+    no_msa = calibrate.write_inputs(rows, seqs, out / "inputs", msa)
+    s = calibrate.summary(rows)
+    print(f"Wrote {s['jobs']} Boltz-2 jobs to {out / 'inputs'} "
+          f"({s['positives']} positive, {s['decoys']} decoy)")
+    if s["decoys"]:
+        print(f"  median pair length: {s['median_residues_positive']} residues positive vs "
+              f"{s['median_residues_decoy']} decoy (they should be close)")
+    else:
+        print("  no decoys: every candidate partner already has an edge to the bait, so this "
+              "set cannot calibrate on its own")
+    print(f"  estimated {calibrate.gpu_hours(rows):.1f} A100-GPU-hours, structure only, "
+          "MSA time not included")
+    if s["unpaired_positives"]:
+        print(f"  {s['unpaired_positives']} positive(s) have no decoy; see the notes below")
+    if no_msa:
+        print(f"  {no_msa} chain(s) have no precomputed MSA: pass --use_msa_server to Boltz, "
+              "which sends those sequences to a public server")
+    for n in notes:
+        print(f"  note: {n}")
+    print("  Run them with Chaperone's boltz2 block, or `boltz predict <dir>` directly.")
 
 
 def cmd_preflight(cfg, args):
@@ -668,8 +744,19 @@ def main(argv=None):
                        help="interaction network of modified proteins and nucleic acids (no AF3 run)")
     p.add_argument("--include", default="all", choices=["all", "protein", "na"],
                    help="all edges, protein-protein only, or only edges touching a nucleic acid")
+    p.add_argument("--title", default="Modification network", help="title on the HTML picture")
     p.add_argument("--out", help="output directory (default: <workdir>/network)")
     p.set_defaults(fn=cmd_network)
+    p = sub.add_parser("calibrate",
+                       help="pairs with a known answer, to read a co-folding screen by")
+    p.add_argument("--n", type=int, default=250, help="positives to select (each gets a decoy)")
+    p.add_argument("--seed", type=int, default=0, help="selection seed")
+    p.add_argument("--max-residues", type=int, default=1600,
+                   help="skip pairs longer than this (runtime grows with length squared)")
+    p.add_argument("--edges", help="network edges.tsv (default: <workdir>/network/edges.tsv)")
+    p.add_argument("--msa-dir", help="directory of <accession>.a3m files to reference")
+    p.add_argument("--out", help="output directory (default: <workdir>/calibration)")
+    p.set_defaults(fn=cmd_calibrate)
     p = sub.add_parser("bench-prepare", help="benchmark: write jobs for positives and decoys")
     p.add_argument("--file", required=True, help="benchmark TSV (see stickermap/benchmark.py)")
     p.set_defaults(fn=cmd_bench_prepare)

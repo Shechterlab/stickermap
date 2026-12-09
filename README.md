@@ -30,8 +30,9 @@ so the CPU cost scales with the number of entities, not the number of jobs.
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
-./demo/run_demo.sh            # dry run with the mock predictor
+pip install -r requirements.txt     # or: conda env create -f environment.yml
+./demo/context/run.sh        # the fixture run: a network picture, no AF3 and no release
+./demo/run_demo.sh           # the full staged pipeline, with the mock predictor
 ```
 
 On a cluster, pick a site profile in `config.yaml` (`site: einstein` is the
@@ -262,8 +263,14 @@ Two commands write prior files you add to `priors:`:
 python -m stickermap -c config.yaml network        # needs site_context only
 ```
 
-Writes `work/network/nodes.tsv` and `edges.tsv`. `edges.tsv` imports into
-Cytoscape as it stands. Two things separate this from the priors that
+Writes `work/network/network.html` — **open that first**, it is the picture:
+proteins as circles, RNA as diamonds, DNA as squares, filled where the protein
+carries a modified site, sized by number of partners, with solid/dashed/dotted
+edges for observed/predicted/reported evidence and a hover tooltip on everything.
+One self-contained file, no internet and no JavaScript library.
+
+Beside it, `nodes.tsv` and `edges.tsv`. `edges.tsv` imports into Cytoscape as it
+stands. Two things separate this from the priors that
 `site-priors` builds from the same tables:
 
 - **Proteome-scoped, not screen-scoped.** `site-priors` keeps an edge only when
@@ -282,6 +289,42 @@ protein-protein edge stays recoverable. `--include protein` or `--include na`
 narrows to one layer. Where the release names no molecule for a nucleic-acid
 record, it joins one `rna:unnamed` or `dna:unnamed` node rather than inventing a
 transcript per row.
+
+## Calibrating a complex screen (`calibrate`)
+
+A co-folding confidence means nothing on its own: an ipTM of 0.6 on an unsolved
+pair is only readable against what the *same* pipeline gives pairs you are sure
+about. `calibrate` builds that reference set out of the network:
+
+```bash
+python -m stickermap -c config.yaml calibrate --n 250
+```
+
+- **Positives** are edges whose `basis` is `observed` — a solved interface exists.
+- **Decoys** are, for each positive's bait, a protein with *no* edge of any basis
+  to it, **length-matched** to the partner it replaces. Co-folding confidence
+  tracks chain length and solved complexes skew short and well-behaved, so an
+  unmatched decoy set would measure length as much as interaction. Each decoy
+  records which positive it stands in for.
+
+Writes `work/calibration/inputs/*.yaml` (one [Boltz-2](https://github.com/jwohlwend/boltz)
+job each) and `manifest.tsv`. Boltz-2 rather than AF3 because its code *and*
+weights are MIT, with no access agreement, and it emits ipTM, pTM, per-chain-pair
+ipTM and full PAE — what `score.ipsae()` already reads. Run the jobs through
+[Chaperone](https://github.com/RosettaCommons/chaperone)'s `boltz2` block, which
+handles SLURM submission and chunking, or `boltz predict` directly.
+
+Pairs are skipped when a sequence is missing or the pair exceeds `--max-residues`
+(default 1600): Boltz-2 runtime grows roughly with the square of total length, so
+a few very long pairs can cost more than all the rest. The command prints an A100
+estimate anchored on the [NVIDIA Boltz-2 benchmark](https://docs.nvidia.com/nim/bionemo/boltz2/performance.md)
+(858 residues in 24.9 s), structure only — MSA time is per protein, not per pair,
+so it amortises over a screen. Pass `--msa-dir` to reference precomputed `.a3m`
+files; chains without one are counted, because the fallback sends those sequences
+to a public MSA server.
+
+One thing this does not give you: Boltz-2's affinity output is for small-molecule
+ligands. For protein–protein you get a confidence, never an affinity.
 
 ## Where the modified residues sit (`localize`, no AF3 run)
 

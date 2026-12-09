@@ -35,6 +35,20 @@ same residues. Same data, different verdict. That is why `localize` reports ever
 cutoff instead of picking one — on real data, a result that only exists at one
 cutoff is a result about the cutoff.
 
+## The calibration set
+
+`calibrate` turns the network's structure-backed edges into a reference set: each
+`observed` pair is a positive, and each gets a **length-matched** decoy — another
+protein with no edge of any basis to the same bait. Matching on length matters
+because co-folding confidence tracks chain length, and solved complexes skew
+toward shorter, better-behaved proteins, so an unmatched decoy set would measure
+length as much as interaction. The fixture carries three extra methylated proteins
+with no interaction records purely so there is a decoy pool to draw from; the run
+prints both medians (260 vs 257 residues here) so the matching can be checked.
+
+Output is `work/calibration/inputs/*.yaml`, one Boltz-2 job each, plus
+`manifest.tsv`. Run them through Chaperone's `boltz2` block or `boltz predict`.
+
 ## Pointing the commands at a real release
 
 Replace the four tables in `config.yaml` with a release, which resolves them by
