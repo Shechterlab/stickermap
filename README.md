@@ -290,6 +290,42 @@ narrows to one layer. Where the release names no molecule for a nucleic-acid
 record, it joins one `rna:unnamed` or `dna:unnamed` node rather than inventing a
 transcript per row.
 
+## Calibrating a complex screen (`calibrate`)
+
+A co-folding confidence means nothing on its own: an ipTM of 0.6 on an unsolved
+pair is only readable against what the *same* pipeline gives pairs you are sure
+about. `calibrate` builds that reference set out of the network:
+
+```bash
+python -m stickermap -c config.yaml calibrate --n 250
+```
+
+- **Positives** are edges whose `basis` is `observed` — a solved interface exists.
+- **Decoys** are, for each positive's bait, a protein with *no* edge of any basis
+  to it, **length-matched** to the partner it replaces. Co-folding confidence
+  tracks chain length and solved complexes skew short and well-behaved, so an
+  unmatched decoy set would measure length as much as interaction. Each decoy
+  records which positive it stands in for.
+
+Writes `work/calibration/inputs/*.yaml` (one [Boltz-2](https://github.com/jwohlwend/boltz)
+job each) and `manifest.tsv`. Boltz-2 rather than AF3 because its code *and*
+weights are MIT, with no access agreement, and it emits ipTM, pTM, per-chain-pair
+ipTM and full PAE — what `score.ipsae()` already reads. Run the jobs through
+[Chaperone](https://github.com/RosettaCommons/chaperone)'s `boltz2` block, which
+handles SLURM submission and chunking, or `boltz predict` directly.
+
+Pairs are skipped when a sequence is missing or the pair exceeds `--max-residues`
+(default 1600): Boltz-2 runtime grows roughly with the square of total length, so
+a few very long pairs can cost more than all the rest. The command prints an A100
+estimate anchored on the [NVIDIA Boltz-2 benchmark](https://docs.nvidia.com/nim/bionemo/boltz2/performance.md)
+(858 residues in 24.9 s), structure only — MSA time is per protein, not per pair,
+so it amortises over a screen. Pass `--msa-dir` to reference precomputed `.a3m`
+files; chains without one are counted, because the fallback sends those sequences
+to a public MSA server.
+
+One thing this does not give you: Boltz-2's affinity output is for small-molecule
+ligands. For protein–protein you get a confidence, never an affinity.
+
 ## Where the modified residues sit (`localize`, no AF3 run)
 
 Before asking a model anything, ask the structures. `localize` writes one row per

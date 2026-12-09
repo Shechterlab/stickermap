@@ -16,6 +16,8 @@ $S network
 echo
 $S localize
 echo
+$S calibrate
+echo
 echo "Outputs:"
 find work \( -name '*.tsv' -o -name '*.html' \) | sort | sed 's/^/  /'
 echo
